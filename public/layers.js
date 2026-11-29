@@ -138,10 +138,11 @@ export const LAYERS = [
 // tummennus ja nimi näkyvät aina (build_data.py, build_kauniainen).
 export const KAUNIAINEN = "data/kauniainen.geojson";
 
-// Sadetutkan selite: Ilmatieteen laitoksen värit sateen voimakkuuden (mm/h) mukaan.
+// Sadetutkan väriskaala ja selite sateen voimakkuuden (mm/h) mukaan: sinisestä violetin ja
+// purppuran kautta tummanpunaiseen, jotta sade erottuu vihreästä maastosta (sadetutka.js).
 export const RADAR_STOPS = [
-  [0.1, "#7fdcef"], [0.3, "#3fa86a"], [0.9, "#c6dd55"], [2.2, "#f2e33a"],
-  [4, "#f5a623"], [10, "#ef5a28"], [25, "#d0021b"], [50, "#6b0f3c"],
+  [0.1, "#6aaeff"], [0.3, "#3f86f5"], [0.9, "#3552e0"], [2.2, "#6a3fd8"],
+  [4, "#a23ccf"], [10, "#d63794"], [25, "#cf1d3a"], [50, "#780a1e"],
 ];
 
 // Maamerkit, jotka näytetään omana 3D-mallinaan (landmarks.js), koska rakennusaineiston pohja ei

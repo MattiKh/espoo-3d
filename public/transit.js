@@ -579,8 +579,10 @@ function seedTrail(v, [ux, uy]) {
   // Raiteella reitti aloitetaan raidetta pitkin, joten vaunut ovat heti raiteilla myös kaarteissa.
   v.trail = v.pos ? pathBehind(v.pos.e, v.pos.u, signFor(v.pos.e, ux, uy), back)
     : [[v.x - ux * back, v.y - uy * back], [v.x, v.y]];
-  // Raiteilla kulkevan reitin pisteisiin tallennetaan keulan korkeus (ks. updateRailZ).
-  if (v.railZ != null) v.trail = v.trail.map(([x, y]) => [x, y, v.railZ]);
+  // Raiteilla kulkevan reitin pisteisiin tallennetaan keulan korkeus (ks. updateRailZ). Uuden reitin
+  // (ajoneuvo ilmestyy tai kääntyy pääteasemalla) korkeudet tulevat maanpinnasta keulasta taaksepäin,
+  // jottei rinteessä seisova ajoneuvo ole vaakasuorassa osin maan alla.
+  if (v.railZ != null) { v.trail = v.trail.map(([x, y]) => [x, y, v.railZ]); resampleTrail(v); }
   v.seedAt = [v.x, v.y];
 }
 
@@ -667,17 +669,57 @@ function advance(v, wall, k) {
 // Junan korkeus: radan kaltevuus on rajallinen (rautatiellä enintään noin 2,5 %), joten keulan
 // korkeus saa muuttua kuljettuun matkaan nähden vain sen verran. Korkeusmallin äkkinäiset
 // muutokset (esim. tukimuurit, siltojen reunat, karkea maastotiili) ovat siksi virheitä eivätkä
-// heiluta junaa. Lisäksi sallitaan hidas liukuma, jotta korkeus asettuu kohdalleen, kun
-// tarkempi maastotiili latautuu tai juna seisoo. Vaunut käyttävät reitille tallennettuja
-// keulan korkeuksia, joten koko juna kulkee samaa tasaista profiilia.
+// heiluta junaa. Lisäksi sallitaan hidas liukuma, jotta korkeus asettuu kohdalleen, kun juna
+// seisoo. Vaunut käyttävät reitille tallennettuja keulan korkeuksia, joten koko juna kulkee samaa
+// tasaista profiilia.
+// Näkymän ulkopuolella, yleiskuvassa ja kallistetun näkymän kaukaisessa osassa korkeusmallista on
+// ladattuna vain karkeita ruutuja, joista maanpinta voi olla metrejä väärällä korkeudella (esim.
+// Keilaniemen ja Otaniemen raiteilla jopa 9 m liian matalalla, koska karkeassa ruudussa meri madaltaa
+// rantaa). Kun keulan ja reitin hännän kohdalle latautuu tarkempi ruutu, keulan ja reitin
+// korkeudet haetaan siksi heti uudelleen. Muuten asemalla seisova raitiovaunu tai juna jäisi osin
+// maan alle: keula nousisi liukumalla, mutta seisovan ajoneuvon reitille ei tule uusia pisteitä.
 function updateRailZ(v) {
   const exag = mapRef.getTerrain()?.exaggeration ?? 1, centerElev = mapRef.transform.elevation ?? 0;
   const ground = groundAt(v, v.x, v.y, v.railZ, centerElev, exag);
-  if (v.railZ == null) { v.railZ = ground; v.railAt = [v.x, v.y]; return; }
+  // Tarkkuus keulan ja reitin hännän kohdalla (reitti voi jatkua viereiseen, vielä latautuvaan ruutuun).
+  const tail = v.trail[0] ?? [v.x, v.y];
+  const detail = Math.min(demDetailAt(lonOf(v.x), latOf(v.y)), demDetailAt(lonOf(tail[0]), latOf(tail[1])));
+  const finer = v.railZ != null && detail > v.railDetail;
+  v.railDetail = detail; // myös laskiessa, jotta paluu tarkalle alueelle korjaa korkeudet taas
+  if (v.railZ == null || finer) {
+    v.railZ = ground; v.railAt = [v.x, v.y];
+    if (finer) resampleTrail(v);
+    return;
+  }
   const moved = Math.hypot(v.x - v.railAt[0], v.y - v.railAt[1]);
   v.railAt = [v.x, v.y];
   const allowed = KINDS[v.kind].grade * exag * moved + 0.3 * (lastDt / 1000);
   v.railZ += Math.max(-allowed, Math.min(allowed, ground - v.railZ));
+}
+
+// Reitin korkeudet maanpinnasta keulasta taaksepäin samalla kaltevuusrajalla, jolla keula kulkee
+// (updateRailZ). prev (sillan kannen valintaan, groundAt) on pisteen edellinen korkeus.
+function resampleTrail(v) {
+  const exag = mapRef.getTerrain()?.exaggeration ?? 1, centerElev = mapRef.transform.elevation ?? 0;
+  const T = v.trail, grade = KINDS[v.kind].grade * exag;
+  let z = v.railZ, ax = v.x, ay = v.y;
+  for (let j = T.length - 1; j >= 0; j--) {
+    const p = T[j], d = Math.hypot(p[0] - ax, p[1] - ay);
+    const ground = groundAt(v, p[0], p[1], p[2] ?? z, centerElev, exag);
+    z += Math.max(-grade * d, Math.min(grade * d, ground - z));
+    p[2] = z; ax = p[0]; ay = p[1];
+  }
+}
+
+// Sen korkeusmalliruudun taso, josta queryTerrainElevation pisteen korkeuden lukee (näkymän
+// tason ruutu tai, jos se ei ole vielä latautunut, lähin ladattu yläruutu), tai -1, jos ruutua
+// ei ole. MapLibren (4.7) sisäosat, kuten app.js:n fixTerrainLookup.
+function demDetailAt(lon, lat) {
+  const t = mapRef.terrain;
+  if (!t?._getOverscaledTileIDFromLngLatZoom || !t.sourceCache?.getSourceTile) return -1;
+  const { tileID } = t._getOverscaledTileIDFromLngLatZoom(new maplibregl.LngLat(lon, lat), mapRef.transform.tileZoom);
+  const tile = t.sourceCache.getSourceTile(tileID, true);
+  return tile?.dem ? tile.tileID.canonical.z : -1;
 }
 
 // Raiteilla kulkevan ajoneuvon tavoitesijainti. Jos uutta sijaintia ei ole tullut, liikettä
