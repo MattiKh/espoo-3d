@@ -1,5 +1,5 @@
 import {
-  BUILDING_CLASSES, BUILDING_HEIGHT_STOPS, BUILDING_YEAR_STOPS, FIELD_LABELS, HIDDEN_FIELDS,
+  BUILDING_CLASSES, BUILDING_HEIGHT_STOPS, BUILDING_YEAR_STOPS, COUNTER_CLASSES, FIELD_LABELS, HIDDEN_FIELDS,
   KAUNIAINEN, LANDMARKS, LANDUSE_CLASSES, LAYERS, POPUP_TITLES, RADAR_STOPS, TERRAIN_EXAGGERATION,
   WMS_SERVICES, detailRadius,
 } from "./layers.js";
@@ -202,6 +202,7 @@ function buildStyle() {
     if (def.labels) continue; // nimet lisätään kaiken päälle (alla)
     if (def.streams) continue; // lisätään, kun uomat on ladattu (initStreams)
     if (def.cameras) continue; // lisätään, kun kamerat on haettu (initCameras)
+    if (def.counters) continue; // lisätään, kun laskurit on haettu (initCounters)
     if (def.wms) {
       sources[def.id] = {
         type: "raster", tiles: wmsTiles(def.wms, { service: def.service, extra: def.params }), tileSize: 512,
@@ -347,6 +348,7 @@ map.on("load", () => {
   initRoofs();
   initGround();
   initCameras();
+  initCounters();
   refreshRadar();
   setInterval(refreshRadar, 120000);
 });
@@ -366,6 +368,8 @@ function setVisible(def, on) {
     streams?.setVisible(on);
   } else if (def.cameras) {
     cameras?.setVisible(on);
+  } else if (def.counters) {
+    counters?.setVisible(on);
   } else if (def.radar) {
     radar?.setVisible(on);
   } else if (def.labels) {
@@ -467,6 +471,9 @@ function renderLegends() {
     if (def.legend === "streams") slot.append(el("p", { class: "hint" }, streams?.legendText() ?? "Ladataan uomia…"));
     if (def.legend === "cameras") {
       slot.append(el("p", { class: "hint" }, cameras?.legendText() ?? "Haetaan kameroita…"));
+    }
+    if (def.legend === "counters") {
+      slot.append(legendRows(COUNTER_CLASSES), el("p", { class: "hint" }, counters?.legendText() ?? "Haetaan laskureita…"));
     }
   }
 }
@@ -583,6 +590,24 @@ async function initCameras() {
     renderLegends();
   } catch (err) {
     console.warn("Kelikameroita ei saatu haettua", err);
+  }
+}
+
+// ------------------------------------------------------------ liikennelaskurit
+
+let counters = null;
+
+// Liikennelaskurit (liikennelaskurit.js): autot Digitrafficin LAM-pisteistä, pyöräily Espoon laskureista.
+async function initCounters() {
+  const def = LAYERS.find((d) => d.counters);
+  if (!def) return;
+  try {
+    const { createCounters } = await import("./liikennelaskurit.js");
+    counters = await createCounters(map, { boundaryUrl: "data/espoo_raja.geojson", visible: def.on });
+    counters.onUpdate(renderLegends);
+    renderLegends();
+  } catch (err) {
+    console.warn("Liikennelaskureita ei saatu haettua", err);
   }
 }
 
@@ -770,7 +795,7 @@ map.on("click", (e) => {
   if (transit?.click(e.point)) { popup.remove(); return; }
   const landmark = transit?.pickLandmark(e.point);
   if (landmark) { showLandmark(e.lngLat, landmark); return; }
-  const camera = cameras?.pick(e.point);
+  const camera = cameras?.pick(e.point) ?? counters?.pick(e.point);
   if (camera) { popup.setLngLat(camera.lngLat).setDOMContent(camera.content).addTo(map); return; }
   const queryable = map.getStyle().layers
     .filter((l) => (l.id === "rakennukset" || l.id.includes("__")) && map.getLayoutProperty(l.id, "visibility") !== "none")
@@ -792,7 +817,7 @@ map.on("click", (e) => {
 });
 
 map.on("mousemove", (e) => {
-  const ids = ["rakennukset", "kelikamerat"].filter((id) => map.getLayer(id));
+  const ids = ["rakennukset", "kelikamerat", "liikennelaskurit"].filter((id) => map.getLayer(id));
   map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, { layers: ids }).length ? "pointer" : "";
 });
 

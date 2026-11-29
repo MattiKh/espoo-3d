@@ -12,11 +12,11 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
 ## Paneeli
 
 - Liikenne näkyy aina; paneelissa näkyy ajoneuvojen ja lentokoneiden määrä lajeittain.
-- Aineistoja on neljätoista: kaupunginosien nimet, asemakaavan käyttötarkoitukset, vireillä
+- Aineistoja on viisitoista: kaupunginosien nimet, asemakaavan käyttötarkoitukset, vireillä
   olevat kaavat, ajantasa-asemakaava, maankäyttökartta, purot ja joet, asukkaat 250 m ruuduissa
   (3D), autoliikenne, tie- ja raideliikenteen melu, kiinteistörajat, kantakartan maastotiedot,
-  sadetutka ja kelikamerat. Oletuksena päällä ovat kaupunginosien nimet, purot ja joet, sadetutka
-  ja kelikamerat.
+  sadetutka, kelikamerat ja liikennelaskurit. Oletuksena päällä ovat kaupunginosien nimet, purot
+  ja joet, sadetutka, kelikamerat ja liikennelaskurit.
   Vedet ovat maaston pinnassa (HSY:n maanpeite), joten erillistä vesialuetasoa ei ole.
   Määrittelyt ovat tiedostossa `public/layers.js` (`LAYERS`).
 - Kaupunginosan nimi on alueen rakennusten keskellä, koska kaupunginosien rajat ulottuvat
@@ -143,6 +143,8 @@ palvelimen ei tarvitse lähettää `Content-Encoding`-otsaketta.
 | Ajotiet, kaistamäärät ja yksisuuntaisuus (bussit ajoradan oikealle puolelle) | © OpenStreetMap-tekijät (ODbL), Overpass API |
 | Sähköautojen latauspaikat ja latauspisteiden tila | Fintraffic / Digitraffic AFIR (REST, CC BY 4.0) |
 | Tieliikenteen kelikamerat (sijainnit ja kuvat) | Fintraffic / Digitraffic weathercam (REST, CC BY 4.0) |
+| Autojen määrät ja nopeudet LAM-pisteissä | Fintraffic / Digitraffic TMS (REST ja MQTT, CC BY 4.0) |
+| Pyöräilijöiden ja jalankulkijoiden määrät laskureissa | Espoo WFS `GIS:EcoCounter` |
 | Latausasemien sijainnit, pysäköintialueet, -ruudut ja tiet latauspaikkojen ympärillä | © OpenStreetMap-tekijät (ODbL), Overpass API |
 
 Espoon rajapinnoissa on myös tunnuksia vaativia aineistoja, joita ei käytetä:
@@ -463,6 +465,32 @@ ja kartalla näkyvät (vihreinä) vain asemat, joilla on vähintään yksi tuore
 kuvausajat haetaan kahden minuutin välein yhdellä pyynnöllä (`/stations/data`, noin 20 kt), ja
 merkit tulevat näkyviin ensimmäisen haun jälkeen. Rajapinnat sallivat selaimen suorat haut (CORS),
 ja pyynnöissä on Digitrafficin suosittelema `Digitraffic-User`-otsake. Kamerat toimivat myös kyytinäkymän seurannassa.
+
+## Liikennelaskurit
+
+Taso Liikennelaskurit (`public/liikennelaskurit.js`) näyttää laskentapisteet merkkeinä
+zoomaustasolta 10 alkaen ja tasolta 13 lähempää merkin alla määrän.
+
+- **Autot:** Fintrafficin LAM-pisteet (Digitraffic TMS). Sijainnit haetaan kerran asemaluettelosta
+  (`https://tie.digitraffic.fi/api/tms/v1/stations`), ja mukaan otetaan keruussa olevat pisteet
+  Espoon rajan sisältä (sama raja kuin kelikameroilla; 32 pistettä, mm. Turunväylä, Länsiväylä,
+  Kehä I ja Kehä II). Kaikkien pisteiden viimeisimmät arvot haetaan ensin yhdellä haulla
+  (`/stations/data`, noin 145 kt), ja sen jälkeen ne tulevat MQTT-syötteestä
+  (`wss://tie.digitraffic.fi/mqtt`, aiheet `tms-v2/{piste}/{anturi}`) sitä mukaa kuin piste mittaa:
+  useimmat minuutin, osa viiden minuutin välein. Syötettä kuunnellaan vain tason ollessa päällä.
+  Jos syötteestä ei tule kolmeen minuuttiin mitään, arvot haetaan uudelleen.
+  Merkin alla on molempien suuntien ajoneuvomäärä tuntia kohden (viimeisen viiden minuutin määrä,
+  anturit `OHITUKSET_5MIN_LIUKUVA_SUUNTA1/2`). Väri kertoo sujuvuuden hitaamman suunnan mukaan:
+  keskinopeus prosentteina vapaan liikenteen nopeudesta (`KESKINOPEUS_5MIN_LIUKUVA_SUUNTA*_VVAPAAS*`):
+  yli 90 % vihreä, 75–90 % keltainen, 50–75 % oranssi ja alle 50 % punainen. Suuntaa, jolla on alle
+  60 ajoneuvoa tunnissa, ei käytetä, koska sen nopeus on yksittäisten autojen nopeus. Yli 20 minuuttia
+  vanha mittaus on harmaa. Merkkiä klikkaamalla aukeaa ikkuna, jossa on suunnittain nykyinen määrä
+  ja keskinopeus, sujuvuus ja edellisen tasatunnin määrä; ikkuna päivittyy minuutin välein.
+- **Pyöräily ja jalankulku:** Espoon kaupungin liikennelaskurit (WFS `GIS:EcoCounter`, 9 laskuria).
+  Luvut päivittyvät kerran vuorokaudessa: merkin alla on eilinen pyöräilijöiden määrä, ja ikkunassa
+  ovat eilinen päivä, kuluva kuukausi, kuluva vuosi ja edellinen vuosi. Jalankulkijat lasketaan vain
+  osassa laskureista. Kuormittunut WFS vastaa joskus tyhjällä kokoelmalla, joten tyhjä vastaus
+  haetaan kerran uudelleen.
 
 ## Lentokoneet
 
@@ -970,4 +998,5 @@ python3 scripts/maastokorjaus.py
 - `public/roads.js`: bussien ajotiet ja kohdistus menosuunnan oikealle kaistalle
 - `public/landmarks.js`: maamerkkien 3D-mallit (Haukilahden vesitorni)
 - `public/kelikamerat.js`: tieliikenteen kelikamerat (Digitraffic): kameramerkit, kuvat ja suurennos
+- `public/liikennelaskurit.js`: liikennelaskurit: autojen LAM-pisteet (Digitraffic, MQTT) ja Espoon pyöräily- ja jalankulkulaskurit
 - `public/sadetutka.js`: sadetutka pyöreäreunaisina alueina 90 m maanpinnan yläpuolella (three.js): oma väriskaala, pisarat ja voimakkuuden lukemat

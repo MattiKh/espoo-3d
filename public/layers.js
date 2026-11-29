@@ -132,6 +132,20 @@ export const LAYERS = [
   { id: "sadetutka", title: "Sadetutka", radar: "suomi_rr_eureffin", on: true, legend: "radar" },
   // Tieliikenteen kelikamerat (kelikamerat.js, Fintraffic / Digitraffic): kuvat aukeavat kameraa klikkaamalla.
   { id: "kelikamerat", title: "Kelikamerat", cameras: true, on: true, legend: "cameras" },
+  // Liikennelaskurit (liikennelaskurit.js): autojen määrät ja nopeudet Fintrafficin LAM-pisteistä
+  // reaaliaikaisesti, pyöräilijät ja jalankulkijat Espoon laskureista eiliseltä päivältä.
+  { id: "liikennelaskurit", title: "Liikennelaskurit", counters: true, on: true, legend: "counters" },
+];
+
+// Liikennelaskurien merkkien värit: autojen pisteissä keskinopeus prosentteina vapaan liikenteen
+// nopeudesta hitaamman suunnan mukaan (liikennelaskurit.js).
+export const COUNTER_CLASSES = [
+  ["sujuva", "Sujuva (yli 90 %)", "#2e9e4f"],
+  ["hidas", "Hidastunut (75–90 %)", "#e3b12f"],
+  ["ruuhka", "Ruuhkautunut (50–75 %)", "#ef7a22"],
+  ["jono", "Jonoa (alle 50 %)", "#d62828"],
+  ["ei", "Ei tuoretta mittausta", "#8a8a8a"],
+  ["pyora", "Pyöräily ja jalankulku", "#2a7fd4"],
 ];
 
 // Kauniainen on oma kaupunkinsa Espoon sisällä. Sen raja (HSY:n seutukartta), läpikuultava
