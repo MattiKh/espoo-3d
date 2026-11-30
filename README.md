@@ -35,8 +35,12 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
 - Sadetutka (Ilmatieteen laitos) näyttää sateen voimakkuuden (mm/h) pyöreäreunaisina alueina
   läpikuultavana värikerroksena 90 m maanpinnan yläpuolella (`public/sadetutka.js`). Pinnan peittävyys
   on heikossa sateessa 30 % ja kasvaa voimakkaassa 50 %:iin.
-  Tutkakuva on 500 metrin ruudukko TM35FIN-koordinaatistossa; se haetaan WMS:stä kerran koko kartan
-  alueelta niin, että yksi kuvapiste on yksi tutkan ruutu. Kuvan värit muunnetaan takaisin sateen
+  Tutkakuva on Ilmatieteen laitoksen usean tutkan yhdistelmä (`radar_finland_cappi_rate`, CAPPI
+  600 m:n korkeudella), 1 km:n ruudukko TM35FIN-koordinaatistossa; se haetaan WMS:stä kerran koko
+  kartan alueelta niin, että yksi kuvapiste on yksi tutkan ruutu. Aiemmin käytetty taso
+  `suomi_rr_eureffin` (500 m) lakkasi päivittymästä 30.11.2026. Tutka näyttää sateen jo
+  0,01 mm/h:sta, mutta alle 0,07 mm/h:n tihku jätetään pois, jottei se peitä suurta osaa kartasta
+  haalealla värillä (osittain läpinäkyvät kuvapisteet ovat alle 0,01 mm/h). Kuvan värit muunnetaan takaisin sateen
   voimakkuudeksi Ilmatieteen laitoksen väriskaalalla (haetaan selitteen JSON-muodosta; väri liukuu
   skaalan arvojen välillä, joten lähin kohta skaalalla antaa voimakkuuden), ja voimakkuus väritetään
   omalla skaalalla sinisestä violetin ja purppuran kautta tummanpunaiseen (`RADAR_STOPS`), jotta sade
@@ -129,7 +133,7 @@ palvelimen ei tarvitse lähettää `Content-Encoding`-otsaketta.
 | Rakennuksen lisätiedot (kerrosala, tilavuus, lämmitys ym.) klikattaessa | Espoo WFS `GIS:Rakennukset` |
 | Asemakaavan käyttötarkoitukset, vireillä olevat kaavat, autoliikennemäärät | Espoo WFS `GIS:*` |
 | Ajantasa-asemakaava, maankäyttökartta, melu, kiinteistörajat, kantakartta | Espoo WMS |
-| Sadetutka, sateen voimakkuus (mm/h) | Ilmatieteen laitos, avoin WMS (CC BY 4.0) |
+| Sadetutka, sateen voimakkuus (mm/h) | Ilmatieteen laitos, avoin WMS `radar_finland_cappi_rate` (CC BY 4.0) |
 | Purot ja joet, virtaussuunnat ja rummut | © OpenStreetMap-tekijät (ODbL), Overpass API |
 | Purojen sijainnin tarkistus (vesialueiden keskilinja) | HSY:n maanpeite 2024, WFS |
 | Valuma-alueet ja niiden purkupisteet (yläpuolinen valuma-ala) | Syke, valuma-aluejako (INSPIRE WFS, CC BY 4.0) |

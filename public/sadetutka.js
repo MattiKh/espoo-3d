@@ -1,7 +1,8 @@
 // Sadetutka (Ilmatieteen laitos): sateen voimakkuus pyöreäreunaisina alueina LIFT metriä maanpinnan
 // yläpuolella (three.js, transit.js:n 3D-tasolla).
 //
-// Tutkakuva on 500 metrin ruudukko TM35FIN-koordinaatistossa (EPSG:3067). Se haetaan WMS:stä koko
+// Tutkakuva (useamman tutkan yhdistelmä, CAPPI) on 1 km:n ruudukko TM35FIN-koordinaatistossa
+// (EPSG:3067). Se haetaan WMS:stä koko
 // kartan alueelta (REGION) täsmälleen tutkan ruudukon mukaisena: yksi kuvapiste on yksi tutkan ruutu,
 // joten sama pieni kuva kelpaa kaikilla zoomaustasoilla. Kuvan värit muunnetaan takaisin sateen
 // voimakkuudeksi Ilmatieteen laitoksen väriskaalalla (selitteen JSON-muoto), ja voimakkuus väritetään
@@ -26,7 +27,7 @@ import { RADAR_STOPS } from "./layers.js";
 const FMI_WMS = "https://openwms.fmi.fi/geoserver/Radar/wms";
 const DEM = (z, x, y) => `https://tiles.mapterhorn.com/${z}/${x}/${y}.webp`;
 const REGION = [[22.9, 59.4], [26.6, 61.0]]; // kartan rajat (maxBounds) ja reunus viistoja näkymiä varten
-const GRID = 500, GRID_E = 400, GRID_N = 150; // m: tutkan ruudun koko ja ruutujen reunat (mod 500) TM35FIN:ssä
+const GRID = 1000, GRID_E = 0, GRID_N = 0; // m: tutkan ruudun koko ja ruutujen reunat (mod GRID) TM35FIN:ssä
 const STEP = 500; // m: verkon väli
 const LIFT = 90; // m maanpinnan yläpuolella
 const OPACITY = [0.3, 0.5]; // pinnan peittävyys heikoimmassa ja voimakkaimmassa sateessa
@@ -34,10 +35,14 @@ const DROP_OPACITY = 0.9; // pisaran peittävyys
 // Voimakkuus (mm/h) välille 0…1 logaritmisesti: tekstuurissa ja väriskaalassa.
 const MM_MIN = 0.07, MM_MAX = 80;
 const level = (mm) => Math.min(1, Math.max(0, Math.log(mm / MM_MIN) / Math.log(MM_MAX / MM_MIN)));
-// Ilmatieteen laitoksen väriskaala (suomi_rr_eureffin, GetLegendGraphic JSON): [määrä (0,01 mm/h), väri].
+// Ilmatieteen laitoksen väriskaala (radar_finland_cappi_rate, GetLegendGraphic JSON): [mm/h, väri].
 // Väri liukuu arvojen välillä. Skaala haetaan palvelusta; tämä on varalla.
-const FMI_RAMP = [[7, "#6CEBF3"], [14, "#58C797"], [34, "#409857"], [86, "#F1F35A"], [216, "#DFC40A"],
-  [398, "#EB951A"], [1000, "#E85616"], [2513, "#CE0202"], [6313, "#830A46"]];
+const FMI_RAMP = [[0.01, "#E5D3F7"], [0.05, "#CDBFF4"], [0.1, "#B1AFF2"], [0.5, "#97A6F0"], [1, "#82ACEF"],
+  [2.5, "#6CBCEE"], [5, "#56D4ED"], [7.5, "#5BEDD2"], [10, "#D6ED40"], [15, "#E8D318"], [20, "#DCAF0D"],
+  [25, "#C9880A"], [30, "#B66507"], [40, "#A24605"], [65, "#8D2C03"], [100, "#781501"]];
+// Heikoin näytettävä sade (mm/h): tutka näyttää jo 0,01 mm/h, mutta niin heikko tihku peittäisi
+// suuren osan kartasta haalealla värillä.
+const RAIN_MIN = 0.07;
 // Pisarat: solun koko näytöllä (px) kameran kohdalla, ajelehtiminen silloin, kun sateen liikettä ei
 // tiedetä (px/s ja suunta), ja kuvion jakso (m), jonka monikertoina solut ja siirtymä pysyvät paikallaan.
 const GRAIN_PX = 7, DRIFT_PX = 7, DRIFT_DIR = [Math.cos(-20 * Math.PI / 180), Math.sin(-20 * Math.PI / 180)], PERIOD = 8192;
@@ -52,8 +57,8 @@ const EDGE_FADE = 10; // verkon väliä: alueen reuna häivytetään, jottei sad
 // Liike: lohkon koko ja suurin liike kuvavälillä (tutkan ruutuina), kuinka monta kuvaväliä kuvan
 // ajasta liikettä jatketaan (vanhempi kuva jää paikalleen), uuden kuvan liukuman kesto ja kuvaväli,
 // jos edellistä kuvaa ei saatu.
-const BLOCK = 16; // 8 km
-const VMAX = 16; // 8 km / 5 min ≈ 96 km/h
+const BLOCK = 8; // 8 km
+const VMAX = 8; // 8 km / 5 min ≈ 96 km/h
 const TAU_MAX = 3;
 const FADE_MS = 4000;
 const FRAME_MS = 5 * 60000;
@@ -236,7 +241,7 @@ function paletteTexture() {
 // Tutkakuvan väri → voimakkuus (mm/h): lähin kohta väriskaalan peräkkäisten värien väliltä. Kuvassa
 // on vain kymmeniä eri värejä, joten tulokset muistetaan.
 function colorDecoder(ramp) {
-  const entries = ramp.map(([q, c]) => [q / 100, ...hex(c)]), cache = new Map();
+  const entries = ramp.map(([mm, c]) => [mm, ...hex(c)]), cache = new Map();
   return (r, g, b) => {
     const key = (r << 16) | (g << 8) | b;
     let mm = cache.get(key);
@@ -394,14 +399,15 @@ function bestShift(P, C, cx, cy, r, x0, y0, range) {
 }
 
 // Sateen liike edellisestä kuvasta nykyiseen lohkoittain (BLOCK × BLOCK ruutua). Ikkuna on 16 km;
-// siirtymä haetaan ensin karkeasti neljäsosakuvasta (±VMAX), sitten tarkemmin puolikkaasta. Lohko
+// siirtymä haetaan ensin karkeasti puolikkaasta kuvasta (2 km:n ruudut, ±VMAX), sitten tarkemmin
+// täydestä kuvasta. Lohko
 // kelpaa, jos ikkunassa sataa kummassakin kuvassa ja vertailulla on selvä minimi (sateen reunoja
 // tai voimakkuuden vaihtelua). Naapureistaan poikkeavat lohkot hylätään, muut täytetään naapureista,
 // ja kenttä tasoitetaan. prev, cur: vertailuarvot ruuduittain (0 = ei sadetta). Palauttaa
 // { bw, bh, vx, vy, gx, gy } (ruutua kuvavälillä, x itään ja y etelään; gx, gy: koko kuvan mediaani)
 // tai null, jos liikettä ei voi arvioida.
 function estimateMotion(prev, cur, w, h) {
-  const P2 = half({ a: prev, w, h }), C2 = half({ a: cur, w, h }), P4 = half(P2), C4 = half(C2);
+  const P1 = { a: prev, w, h }, C1 = { a: cur, w, h }, P2 = half(P1), C2 = half(C1);
   const bw = Math.ceil(w / BLOCK), bh = Math.ceil(h / BLOCK), N = bw * bh;
   let vx = new Float32Array(N), vy = new Float32Array(N), ok = new Uint8Array(N);
   const rainy = (img, cx, cy, r) => {
@@ -413,15 +419,15 @@ function estimateMotion(prev, cur, w, h) {
   };
   for (let by = 0; by < bh; by++) {
     for (let bx = 0; bx < bw; bx++) {
-      const cx = (bx + 0.5) * BLOCK, cy = (by + 0.5) * BLOCK, x4 = Math.round(cx / 4), y4 = Math.round(cy / 4);
-      if (rainy(C4, x4, y4, 4) < 0.12 || rainy(P4, x4, y4, 4) < 0.12) continue;
-      const coarse = bestShift(P4, C4, x4, y4, 4, 0, 0, VMAX / 4);
+      const cx = (bx + 0.5) * BLOCK, cy = (by + 0.5) * BLOCK, x2 = Math.round(cx / 2), y2 = Math.round(cy / 2);
+      if (rainy(C2, x2, y2, 4) < 0.12 || rainy(P2, x2, y2, 4) < 0.12) continue;
+      const coarse = bestShift(P2, C2, x2, y2, 4, 0, 0, VMAX / 2);
       if (!coarse || !(coarse.mean > 0) || (coarse.mean - coarse.min) / coarse.mean < 0.25) continue;
-      const fine = bestShift(P2, C2, Math.round(cx / 2), Math.round(cy / 2), 8, Math.round(2 * coarse.dx), Math.round(2 * coarse.dy), 2);
+      const fine = bestShift(P1, C1, Math.round(cx), Math.round(cy), 8, Math.round(2 * coarse.dx), Math.round(2 * coarse.dy), 2);
       if (!fine) continue;
       const i = by * bw + bx;
-      vx[i] = 2 * fine.dx;
-      vy[i] = 2 * fine.dy;
+      vx[i] = fine.dx;
+      vy[i] = fine.dy;
       ok[i] = 1;
     }
   }
@@ -434,13 +440,13 @@ function estimateMotion(prev, cur, w, h) {
       }
     }
   };
-  // Poikkeavat: yli 4 ruutua (2 km kuvavälillä) naapurien mediaanista.
+  // Poikkeavat: yli 2 km kuvavälillä naapurien mediaanista.
   const keep = ok.slice();
   for (let i = 0; i < N; i++) {
     if (!ok[i]) continue;
     const xs = [], ys = [];
     around(i, (k) => { if (ok[k]) { xs.push(vx[k]); ys.push(vy[k]); } });
-    if (xs.length >= 3 && Math.hypot(vx[i] - median(xs), vy[i] - median(ys)) > 4) keep[i] = 0;
+    if (xs.length >= 3 && Math.hypot(vx[i] - median(xs), vy[i] - median(ys)) * GRID > 2000) keep[i] = 0;
   }
   ok = keep;
   const valid = [...ok.keys()].filter((i) => ok[i]);
@@ -621,7 +627,9 @@ export function createRadar(map, { layer, visible = true, attribution }) {
     const src = img.data, n = area.w * area.h, values = new Float32Array(n), match = new Float32Array(n), tex = new Uint8Array(4 * n);
     let rainCells = 0;
     for (let p = 0, i = 0; p < n; p++, i += 4) {
-      const rain = src[i + 3] >= 128, mm = rain ? decodeColor(src[i], src[i + 1], src[i + 2]) : 0, lv = level(mm);
+      // Osittain läpinäkyvät kuvapisteet ovat alle 0,01 mm/h.
+      const raw = src[i + 3] === 255 ? decodeColor(src[i], src[i + 1], src[i + 2]) : 0;
+      const rain = raw >= RAIN_MIN, mm = rain ? raw : 0, lv = level(mm);
       values[p] = mm;
       match[p] = rain ? 0.4 + 0.6 * lv : 0;
       tex[i] = rain ? 1 + Math.round(254 * lv) : 0;
