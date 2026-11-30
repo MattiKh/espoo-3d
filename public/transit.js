@@ -1147,9 +1147,9 @@ function cameraUnderground(map, centerElev) {
 // Yleiskuvan pisteet: ympyrä, jolla on valkoinen reuna. Piirretään joka ruudussa ajoneuvon
 // tasoitetusta sijainnista, joten pisteetkin liikkuvat pehmeästi. Kun kulkusuunta tiedetään,
 // ympyrässä on terävä kärki menosuuntaan: muoto on ympyrän ja kärjen kupera verho, ja kärki on
-// DOT_TIP säteen päässä keskeltä (1,6: kärjen kulma noin 77°). Suunta (dotDir: itä, pohjoinen)
+// DOT_TIP säteen päässä keskeltä (2: kärjen kulma 60°). Suunta (dotDir: itä, pohjoinen)
 // käännetään näytön suunnaksi projisoimalla toinen piste DIR_PROBE metrin päähän.
-const DOT_CAP = 3000, DOT_TIP = 1.6, DIR_PROBE = 10;
+const DOT_CAP = 3000, DOT_TIP = 2, DIR_PROBE = 10;
 const dotPos = new Float32Array(DOT_CAP * 3), dotCol = new Float32Array(DOT_CAP * 3), dotDir = new Float32Array(DOT_CAP * 2);
 const dotColors = Object.fromEntries(Object.entries({ ...COLORS, ship: "#1d6fa5", lataus: "#f5b700" }).map(([k, hex]) => [k, col(hex)]));
 const dots = (() => {
