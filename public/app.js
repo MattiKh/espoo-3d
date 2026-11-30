@@ -104,21 +104,26 @@ async function refreshRadar() {
   radarBusy = true;
   try {
     const caps = await fetch(`${FMI_WMS}/${def.radar}/wms?service=WMS&request=GetCapabilities&version=1.3.0`, { cache: "no-store" }).then((r) => r.text());
+    // Ajat ovat joko luettelo tai väli muodossa alku/loppu/PT5M. Edellisestä kuvasta arvioidaan
+    // sateen liike (sadetutka.js).
     const times = caps.match(/<Dimension name="time"[^>]*>([^<]+)</)?.[1] ?? "";
-    const latest = times.split(",").pop().split("/")[1] ?? times.split(",").pop();
+    const list = times.split(","), [, end, period] = list.at(-1).split("/");
+    const latest = end ?? list.at(-1), stepMin = +(period?.match(/^PT(\d+)M$/)?.[1] ?? 0);
+    const previous = stepMin ? new Date(Date.parse(latest) - stepMin * 60000).toISOString() : list.at(-2);
     if (!latest || latest === radarTime) return;
     if (!radar) {
       const [{ createRadar }, { addExtra }] = await Promise.all([import("./sadetutka.js"), import("./transit.js")]);
       radar = createRadar(map, { layer: def.radar, visible: def.on, attribution: ATTR_FMI });
+      window.espooRadar = radar; // selaimen konsolia varten
       addExtra(radar.drawable);
     }
-    await radar.setTime(latest);
+    await radar.setTime(latest, previous);
     radarTime = latest;
-    renderLegends();
   } catch (err) {
     console.warn("Sadetutkaa ei saatu", err);
   } finally {
     radarBusy = false;
+    if (radar) renderLegends(); // liike tai tieto vanhentuneesta kuvasta
   }
 }
 
@@ -477,7 +482,7 @@ function renderLegends() {
     if (def.legend === "radar") {
       slot.append(gradientLegend(RADAR_STOPS.filter((_, i) => i % 2 === 0 || i === RADAR_STOPS.length - 1), (v) => String(v).replace(".", ",")));
       const t = radarTime ? new Date(radarTime).toLocaleTimeString("fi-FI", { hour: "2-digit", minute: "2-digit" }) : "…";
-      slot.append(el("p", { class: "hint" }, `Sateen voimakkuus (mm/h), tutkakuva klo ${t}. Ilmatieteen laitos.`));
+      slot.append(el("p", { class: "hint" }, [`Sateen voimakkuus (mm/h), tutkakuva klo ${t}.`, radar?.motionText(), "Ilmatieteen laitos."].filter(Boolean).join(" ")));
     }
     if (def.legend === "streams") slot.append(el("p", { class: "hint" }, streams?.legendText() ?? "Ladataan uomia…"));
     if (def.legend === "cameras") {

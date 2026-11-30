@@ -12,6 +12,11 @@
 // erottuvat läpikuultavasta pinnasta. Pinnan päällä on voimakkuuden lukemat (mm/h) sateen värisinä
 // läpikuultavina teksteinä tasaisin välein.
 //
+// Sade liikkuu: kahden peräkkäisen tutkakuvan (5 min välein) vertailusta arvioidaan liike 8 km:n
+// lohkoittain (estimateMotion), ja sadetta siirretään sen mukaan jatkuvasti kuvan ajasta nykyhetkeen
+// (enintään TAU_MAX kuvaväliä). Uusi kuva liukuu edellisen tilalle (FADE_MS), joten sade ei napsahda
+// uuteen kohtaan. Lukemat ja pisarat liikkuvat sateen mukana.
+//
 // Pinta on 500 metrin välein oleva verkko. Sen korkeus on lähiympäristön (±STEP) korkein maanpinta
 // korostettuna kuten kartalla + LIFT, joten mäet eivät puhkaise pintaa. Maanpinta luetaan harvasta
 // korkeusmallista (Mapterhorn, taso DEM_ZOOM), joka haetaan kerran.
@@ -33,8 +38,8 @@ const level = (mm) => Math.min(1, Math.max(0, Math.log(mm / MM_MIN) / Math.log(M
 // Väri liukuu arvojen välillä. Skaala haetaan palvelusta; tämä on varalla.
 const FMI_RAMP = [[7, "#6CEBF3"], [14, "#58C797"], [34, "#409857"], [86, "#F1F35A"], [216, "#DFC40A"],
   [398, "#EB951A"], [1000, "#E85616"], [2513, "#CE0202"], [6313, "#830A46"]];
-// Pisarat: solun koko näytöllä (px) kameran kohdalla, ajelehtiminen (px/s, suunta itä-kaakkoon)
-// ja kuvion jakso (m), jonka monikertoina solut ja siirtymä pysyvät paikallaan.
+// Pisarat: solun koko näytöllä (px) kameran kohdalla, ajelehtiminen silloin, kun sateen liikettä ei
+// tiedetä (px/s ja suunta), ja kuvion jakso (m), jonka monikertoina solut ja siirtymä pysyvät paikallaan.
 const GRAIN_PX = 7, DRIFT_PX = 7, DRIFT_DIR = [Math.cos(-20 * Math.PI / 180), Math.sin(-20 * Math.PI / 180)], PERIOD = 8192;
 const ANIMATE_ZOOM = 9; // tätä kauempaa pisaroita ei näy, joten karttaa ei piirretä niiden takia jatkuvasti
 // Lukemat: väli näytöllä (px, tutkan ruudukon kahden potenssin monikertoina), tekstirivin korkeus
@@ -44,6 +49,14 @@ const LABEL_VALUES = [0.1, 0.2, 0.3, 0.5, 0.7, 1, 1.5, 2, 3, 4, 5, 7, 10, 15, 20
 const EDGE = 0.3; // reuna pehmennetyn peittävyyden kohdassa (0…1); pienempi = alueet hieman suurempia
 const DEM_ZOOM = 7; // noin 300 m kuvapiste
 const EDGE_FADE = 10; // verkon väliä: alueen reuna häivytetään, jottei sade katkea suoraan viivaan
+// Liike: lohkon koko ja suurin liike kuvavälillä (tutkan ruutuina), kuinka monta kuvaväliä kuvan
+// ajasta liikettä jatketaan (vanhempi kuva jää paikalleen), uuden kuvan liukuman kesto ja kuvaväli,
+// jos edellistä kuvaa ei saatu.
+const BLOCK = 16; // 8 km
+const VMAX = 16; // 8 km / 5 min ≈ 96 km/h
+const TAU_MAX = 3;
+const FADE_MS = 4000;
+const FRAME_MS = 5 * 60000;
 
 const D2R = Math.PI / 180, EARTH_CIRC = 40075016.686;
 const ORIGIN_LON = 24.7, ORIGIN_LAT = 60.2; // paikallinen origo kuten transit.js
@@ -118,13 +131,13 @@ const DROPS = `
 // kanava on voimakkuus (level) kerrottuna peittävyydellä, joten sateettomat ruudut eivät heikennä
 // reunojen voimakkuutta; voimakkuus väritetään väriskaalasta (uPalette).
 const FRAGMENT = `
-  uniform sampler2D uRadar, uPalette;
-  uniform vec2 uSize, uOpacity, uDrift;
-  uniform float uTime, uGrain, uGrainMix;
+  uniform sampler2D uRadar, uRadarOld, uMotion, uMotionOld, uPalette;
+  uniform vec2 uSize, uOpacity, uDrift, uMotionUv;
+  uniform float uTime, uGrain, uGrainMix, uTau, uTauOld, uFade;
   varying vec2 vGrid, vM;
   varying float vFade;
   ${DROPS}
-  vec4 smoothRadar(vec2 p) {
+  vec4 smoothRadar(sampler2D tex, vec2 p) {
     p -= 0.5;
     vec2 i = floor(p), f = p - i, f2 = f * f, f3 = f2 * f;
     vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
@@ -133,11 +146,16 @@ const FRAGMENT = `
     vec2 w3 = f3 / 6.0;
     vec2 g0 = w0 + w1, g1 = w2 + w3;
     vec2 h0 = (i - 0.5 + w1 / g0) / uSize, h1 = (i + 1.5 + w3 / g1) / uSize;
-    return g0.y * (g0.x * texture2D(uRadar, h0) + g1.x * texture2D(uRadar, vec2(h1.x, h0.y)))
-      + g1.y * (g0.x * texture2D(uRadar, vec2(h0.x, h1.y)) + g1.x * texture2D(uRadar, h1));
+    return g0.y * (g0.x * texture2D(tex, h0) + g1.x * texture2D(tex, vec2(h1.x, h0.y)))
+      + g1.y * (g0.x * texture2D(tex, vec2(h0.x, h1.y)) + g1.x * texture2D(tex, h1));
   }
+  // Liike (ruutua kuvavälillä) tässä kohdassa; tekstuurissa 128 = 0 ja ±127 = ±VMAX.
+  vec2 motion(sampler2D m) { return (texture2D(m, vGrid * uMotionUv).rg * 255.0 - 128.0) * ${(VMAX / 127).toFixed(6)}; }
   void main() {
-    vec4 c = smoothRadar(vGrid);
+    // Sade siirrettynä kuvan ajasta nykyhetkeen (uTau kuvaväliä). Uuden kuvan tullessa edellinen
+    // (Old, omalla liikkeellään) liukuu sen tilalle (uFade).
+    vec4 c = smoothRadar(uRadar, vGrid - motion(uMotion) * uTau);
+    if (uFade < 1.0) c = mix(smoothRadar(uRadarOld, vGrid - motion(uMotionOld) * uTauOld), c, uFade);
     float w = fwidth(c.a);
     float cover = smoothstep(${EDGE} - w, ${EDGE} + w, c.a);
     cover *= vFade;
@@ -157,19 +175,22 @@ const FRAGMENT = `
     gl_FragColor = vec4(col, alpha);
   }`;
 
-// Lukemat: sadepinnan kohdalla oleva, näyttöön päin käännetty suorakaide. Rivin korkeus on uPx
+// Lukemat: sadepinnan kohdalla oleva, näyttöön päin käännetty suorakaide, joka siirtyy sateen
+// mukana (aMotion: siirtymä kuvavälillä). Rivin korkeus on uPx
 // kuvapistettä kameran kohdan etäisyydellä (uRefW) ja pienenee kauempana, kuten lukemien välitkin.
 // Teksti on kuvastossa (uAtlas) valkoisena tummalla reunuksella; väri tulee väriskaalasta.
 const LABEL_VERTEX = `
   attribute vec3 aBase;
+  attribute vec2 aMotion;
   attribute float aInvCos, aRow, aAspect, aT;
   uniform vec2 uShift, uViewport;
-  uniform float uInvSc, uCenterElev, uCosC, uExag, uAtlasW, uRows, uRefW, uPx;
+  uniform float uInvSc, uCenterElev, uCosC, uExag, uAtlasW, uRows, uRefW, uPx, uTau;
   varying vec2 vUv;
   varying float vT, vFade;
   void main() {
     float k = uCosC * aInvCos;
-    vec2 xy = vec2(aBase.x + uShift.x, -(aBase.y + uShift.y)) * uInvSc;
+    vec2 base = aBase.xy + aMotion * uTau; // lukema liikkuu sateen mukana
+    vec2 xy = vec2(base.x + uShift.x, -(base.y + uShift.y)) * uInvSc;
     float z = (aBase.z * uExag + ${(LIFT + 2).toFixed(1)} - uCenterElev) * k;
     vec4 clip = projectionMatrix * modelViewMatrix * vec4(xy, z, 1.0);
     float scale = uRefW / max(clip.w, 1e-6);
@@ -324,6 +345,144 @@ function radarArea(points) {
   return { ...area, w: (area.e1 - area.e0) / GRID, h: (area.n1 - area.n0) / GRID };
 }
 
+// ------------------------------------------------------------ liike
+
+// Kuva pienennettynä kertoimella 2 (keskiarvo): { a, w, h }.
+function half({ a, w, h }) {
+  const W = w >> 1, H = h >> 1, out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const i = 2 * y * w + 2 * x;
+      out[y * W + x] = (a[i] + a[i + 1] + a[i + w] + a[i + w + 1]) / 4;
+    }
+  }
+  return { a: out, w: W, h: H };
+}
+
+// Siirtymä (dx, dy) välillä (x0, y0) ± range, jolla edellisen kuvan (P) ikkuna vastaa parhaiten
+// nykyisen (C) ikkunaa keskipisteen (cx, cy) ympärillä (puolileveys r): erotusten itseisarvojen
+// summa on pienin. Osaruudun tarkkuus paraabelilla minimin ympäriltä. null, jos ikkuna ei mahdu.
+function bestShift(P, C, cx, cy, r, x0, y0, range) {
+  const n = 2 * range + 1, cost = new Float32Array(n * n).fill(NaN);
+  let min = Infinity, best = -1, sum = 0, count = 0;
+  if (cx - r < 0 || cy - r < 0 || cx + r > C.w || cy + r > C.h) return null;
+  for (let j = 0; j < n; j++) {
+    const dy = y0 - range + j;
+    for (let i = 0; i < n; i++) {
+      const dx = x0 - range + i;
+      if (cx - r - dx < 0 || cy - r - dy < 0 || cx + r - dx > P.w || cy + r - dy > P.h) continue;
+      let s = 0;
+      for (let y = cy - r; y < cy + r; y++) {
+        const c = y * C.w, p = (y - dy) * P.w - dx;
+        for (let x = cx - r; x < cx + r; x++) s += Math.abs(C.a[c + x] - P.a[p + x]);
+      }
+      cost[j * n + i] = s;
+      sum += s;
+      count++;
+      if (s < min) { min = s; best = j * n + i; }
+    }
+  }
+  if (best < 0) return null;
+  const bi = best % n, bj = (best - bi) / n;
+  const at = (i, j) => (i < 0 || j < 0 || i >= n || j >= n ? NaN : cost[j * n + i]);
+  const sub = (a, c) => { const d = a + c - 2 * min; return d > 0 ? Math.max(-0.5, Math.min(0.5, (a - c) / (2 * d))) : 0; };
+  return {
+    dx: x0 - range + bi + sub(at(bi - 1, bj), at(bi + 1, bj)),
+    dy: y0 - range + bj + sub(at(bi, bj - 1), at(bi, bj + 1)),
+    min, mean: sum / count,
+  };
+}
+
+// Sateen liike edellisestä kuvasta nykyiseen lohkoittain (BLOCK × BLOCK ruutua). Ikkuna on 16 km;
+// siirtymä haetaan ensin karkeasti neljäsosakuvasta (±VMAX), sitten tarkemmin puolikkaasta. Lohko
+// kelpaa, jos ikkunassa sataa kummassakin kuvassa ja vertailulla on selvä minimi (sateen reunoja
+// tai voimakkuuden vaihtelua). Naapureistaan poikkeavat lohkot hylätään, muut täytetään naapureista,
+// ja kenttä tasoitetaan. prev, cur: vertailuarvot ruuduittain (0 = ei sadetta). Palauttaa
+// { bw, bh, vx, vy, gx, gy } (ruutua kuvavälillä, x itään ja y etelään; gx, gy: koko kuvan mediaani)
+// tai null, jos liikettä ei voi arvioida.
+function estimateMotion(prev, cur, w, h) {
+  const P2 = half({ a: prev, w, h }), C2 = half({ a: cur, w, h }), P4 = half(P2), C4 = half(C2);
+  const bw = Math.ceil(w / BLOCK), bh = Math.ceil(h / BLOCK), N = bw * bh;
+  let vx = new Float32Array(N), vy = new Float32Array(N), ok = new Uint8Array(N);
+  const rainy = (img, cx, cy, r) => {
+    let n = 0;
+    for (let y = Math.max(0, cy - r); y < Math.min(img.h, cy + r); y++) {
+      for (let x = Math.max(0, cx - r); x < Math.min(img.w, cx + r); x++) if (img.a[y * img.w + x] > 0.02) n++;
+    }
+    return n / (4 * r * r);
+  };
+  for (let by = 0; by < bh; by++) {
+    for (let bx = 0; bx < bw; bx++) {
+      const cx = (bx + 0.5) * BLOCK, cy = (by + 0.5) * BLOCK, x4 = Math.round(cx / 4), y4 = Math.round(cy / 4);
+      if (rainy(C4, x4, y4, 4) < 0.12 || rainy(P4, x4, y4, 4) < 0.12) continue;
+      const coarse = bestShift(P4, C4, x4, y4, 4, 0, 0, VMAX / 4);
+      if (!coarse || !(coarse.mean > 0) || (coarse.mean - coarse.min) / coarse.mean < 0.25) continue;
+      const fine = bestShift(P2, C2, Math.round(cx / 2), Math.round(cy / 2), 8, Math.round(2 * coarse.dx), Math.round(2 * coarse.dy), 2);
+      if (!fine) continue;
+      const i = by * bw + bx;
+      vx[i] = 2 * fine.dx;
+      vy[i] = 2 * fine.dy;
+      ok[i] = 1;
+    }
+  }
+  const median = (a) => [...a].sort((p, q) => p - q)[a.length >> 1];
+  const around = (i, fn) => {
+    const x = i % bw, y = (i - x) / bw;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (x + dx >= 0 && y + dy >= 0 && x + dx < bw && y + dy < bh) fn((y + dy) * bw + x + dx);
+      }
+    }
+  };
+  // Poikkeavat: yli 4 ruutua (2 km kuvavälillä) naapurien mediaanista.
+  const keep = ok.slice();
+  for (let i = 0; i < N; i++) {
+    if (!ok[i]) continue;
+    const xs = [], ys = [];
+    around(i, (k) => { if (ok[k]) { xs.push(vx[k]); ys.push(vy[k]); } });
+    if (xs.length >= 3 && Math.hypot(vx[i] - median(xs), vy[i] - median(ys)) > 4) keep[i] = 0;
+  }
+  ok = keep;
+  const valid = [...ok.keys()].filter((i) => ok[i]);
+  if (valid.length < 3) return null;
+  const gx = median(valid.map((i) => vx[i])), gy = median(valid.map((i) => vy[i]));
+  // Puuttuvat lohkot naapurien keskiarvona, kunnes kaikki on täytetty.
+  for (let changed = true; changed;) {
+    changed = false;
+    const next = ok.slice();
+    for (let i = 0; i < N; i++) {
+      if (ok[i]) continue;
+      let sx = 0, sy = 0, n = 0;
+      around(i, (k) => { if (ok[k]) { sx += vx[k]; sy += vy[k]; n++; } });
+      if (n) { vx[i] = sx / n; vy[i] = sy / n; next[i] = 1; changed = true; }
+    }
+    ok = next;
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    const sx = new Float32Array(N), sy = new Float32Array(N);
+    for (let i = 0; i < N; i++) {
+      let n = 0;
+      around(i, (k) => { sx[i] += vx[k]; sy[i] += vy[k]; n++; });
+      sx[i] /= n;
+      sy[i] /= n;
+    }
+    vx = sx;
+    vy = sy;
+  }
+  return { bw, bh, vx, vy, gx, gy };
+}
+
+// Liike (ruutua kuvavälillä) tutkan ruudukon kohdassa (gx, gy): lohkojen keskipisteiden välillä
+// lineaarisesti kuten tekstuurissa.
+function motionAt(f, gx, gy) {
+  const u = Math.min(f.bw - 1, Math.max(0, gx / BLOCK - 0.5)), v = Math.min(f.bh - 1, Math.max(0, gy / BLOCK - 0.5));
+  const x0 = Math.floor(u), y0 = Math.floor(v), x1 = Math.min(f.bw - 1, x0 + 1), y1 = Math.min(f.bh - 1, y0 + 1);
+  const fx = u - x0, fy = v - y0;
+  const lerp = (a) => (a[y0 * f.bw + x0] * (1 - fx) + a[y0 * f.bw + x1] * fx) * (1 - fy)
+    + (a[y1 * f.bw + x0] * (1 - fx) + a[y1 * f.bw + x1] * fx) * fy;
+  return [lerp(f.vx), lerp(f.vy)];
+}
+
 export function createRadar(map, { layer, visible = true, attribution }) {
   // Tyhjä taso tekijätietoja ja näkyvyyttä varten (MapLibre näyttää vain käytössä olevien lähteiden tiedot).
   map.addSource("sadetutka", { type: "geojson", data: { type: "FeatureCollection", features: [] }, attribution });
@@ -366,12 +525,22 @@ export function createRadar(map, { layer, visible = true, attribution }) {
   geom.setAttribute("aGround", new THREE.BufferAttribute(new Float32Array(V), 1));
   geom.setIndex(new THREE.BufferAttribute(index, 1));
 
-  const texture = new THREE.DataTexture(new Uint8Array(4 * area.w * area.h), area.w, area.h, THREE.RGBAFormat);
-  texture.magFilter = texture.minFilter = THREE.LinearFilter;
-  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+  // Kaksi paikkaa tutkakuvalle ja sen liikkeelle: nykyinen ja edellinen, joka liukuu pois.
+  const bw = Math.ceil(area.w / BLOCK), bh = Math.ceil(area.h / BLOCK);
+  const dataTexture = (w, h, fill) => {
+    const tex = new THREE.DataTexture(new Uint8Array(4 * w * h).fill(fill), w, h, THREE.RGBAFormat);
+    tex.magFilter = tex.minFilter = THREE.LinearFilter;
+    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  const slots = [0, 1].map(() => ({ radar: dataTexture(area.w, area.h, 0), motion: dataTexture(bw, bh, 128) }));
   const palette = paletteTexture();
   const uniforms = {
-    uRadar: { value: texture }, uPalette: { value: palette }, uSize: { value: new THREE.Vector2(area.w, area.h) },
+    uRadar: { value: slots[0].radar }, uRadarOld: { value: slots[0].radar }, uMotion: { value: slots[0].motion },
+    uMotionOld: { value: slots[0].motion }, uMotionUv: { value: new THREE.Vector2(1 / (bw * BLOCK), 1 / (bh * BLOCK)) },
+    uTau: { value: 0 }, uTauOld: { value: 0 }, uFade: { value: 1 },
+    uPalette: { value: palette }, uSize: { value: new THREE.Vector2(area.w, area.h) },
     uOpacity: { value: new THREE.Vector2(...OPACITY) }, uShift: { value: new THREE.Vector2() }, uAnchor: { value: new THREE.Vector2() },
     uDrift: { value: new THREE.Vector2() }, uTime: { value: 0 }, uGrain: { value: 8 }, uGrainMix: { value: 0 },
     uInvSc: { value: 1 }, uCenterElev: { value: 0 }, uCosC: { value: 0.5 }, uExag: { value: 1 },
@@ -388,11 +557,12 @@ export function createRadar(map, { layer, visible = true, attribution }) {
   mesh.renderOrder = 5;
   mesh.visible = false;
 
-  // Lukemat instansseina: paikka ja maanpinta (kuten verkon kärjessä), kuvaston rivi ja väri.
+  // Lukemat instansseina: paikka ja maanpinta (kuten verkon kärjessä), siirtymä kuvavälillä,
+  // kuvaston rivi ja väri.
   const atlas = labelAtlas(), quad = new THREE.PlaneGeometry(1, 1), labelGeom = new THREE.InstancedBufferGeometry();
   labelGeom.setIndex(quad.index);
   labelGeom.setAttribute("position", quad.getAttribute("position"));
-  const inst = Object.fromEntries([["aBase", 3], ["aInvCos", 1], ["aRow", 1], ["aAspect", 1], ["aT", 1]].map(([name, n]) => {
+  const inst = Object.fromEntries([["aBase", 3], ["aMotion", 2], ["aInvCos", 1], ["aRow", 1], ["aAspect", 1], ["aT", 1]].map(([name, n]) => {
     const attr = new THREE.InstancedBufferAttribute(new Float32Array(n * LABEL_CAP), n).setUsage(THREE.DynamicDrawUsage);
     labelGeom.setAttribute(name, attr);
     return [name, attr];
@@ -402,6 +572,7 @@ export function createRadar(map, { layer, visible = true, attribution }) {
     uAtlas: { value: atlas.tex }, uPalette: { value: palette }, uAtlasW: { value: atlas.atlasW }, uRows: { value: atlas.rows },
     uViewport: { value: new THREE.Vector2(1, 1) }, uRefW: { value: 1 }, uPx: { value: LABEL_ROW_PX },
     uShift: uniforms.uShift, uInvSc: uniforms.uInvSc, uCenterElev: uniforms.uCenterElev, uCosC: uniforms.uCosC, uExag: uniforms.uExag,
+    uTau: uniforms.uTau,
   };
   const labels = new THREE.Mesh(labelGeom, new THREE.ShaderMaterial({
     uniforms: labelUniforms, vertexShader: LABEL_VERTEX, fragmentShader: LABEL_FRAGMENT,
@@ -417,9 +588,11 @@ export function createRadar(map, { layer, visible = true, attribution }) {
   let decodeColor = colorDecoder(FMI_RAMP);
   const rampReady = loadRamp(layer).then((ramp) => { if (ramp) decodeColor = colorDecoder(ramp); })
     .catch((err) => console.warn("Sadetutkan väriskaalaa ei saatu, käytetään oletusta", err));
-  const values = new Float32Array(area.w * area.h); // mm/h tutkan ruuduittain (0 = ei sadetta)
 
-  let shown = visible, hasGround = false, hasImage = false, rainCells = 0, labelKey = null, labelLevel = null, lastNow = 0;
+  // Kuvat: { time (ms), period (ms kuvien välillä), values (mm/h ruuduittain, 0 = ei sadetta), match
+  // (vertailuarvot liikkeen arviointiin), tex, rainCells, field (liike tai null), slot }.
+  let current = null, previous = null, latest = null, fadeStart = 0;
+  let shown = visible, hasGround = false, labelKey = null, labelLevel = null, lastNow = 0;
   const drift = [0, 0];
   loadGround().then(({ size, at }) => {
     // Korkein maanpinta kärjen ympäriltä (±STEP): verkon kolmiot pysyvät maanpinnan yläpuolella.
@@ -436,35 +609,72 @@ export function createRadar(map, { layer, visible = true, attribution }) {
   }).catch((err) => console.warn("Sadetutkan korkeusmallia ei saatu", err));
 
   // Tutkakuva annettuun aikaan (sade = täysin peittävät kuvapisteet). Tekstuurin punainen kanava on
-  // voimakkuus (1 + 254 · level), alfa peittävyys.
-  async function setTime(time) {
+  // voimakkuus (1 + 254 · level), alfa peittävyys. Vertailuarvoissa sateen reuna erottuu selvästi
+  // heikossakin sateessa.
+  async function loadFrame(time) {
     const params = new URLSearchParams({
       SERVICE: "WMS", VERSION: "1.1.1", REQUEST: "GetMap", LAYERS: layer, STYLES: "", SRS: "EPSG:3067",
       BBOX: [area.e0, area.n0, area.e1, area.n1].join(","), WIDTH: area.w, HEIGHT: area.h,
       FORMAT: "image/png", TRANSPARENT: "TRUE", TIME: time,
     });
     const [img] = await Promise.all([decode(`${FMI_WMS}?${params}`), rampReady]);
-    const src = img.data, dst = texture.image.data;
-    rainCells = 0;
-    for (let i = 0, p = 0; i < src.length; i += 4, p++) {
-      const rain = src[i + 3] >= 128, mm = rain ? decodeColor(src[i], src[i + 1], src[i + 2]) : 0;
+    const src = img.data, n = area.w * area.h, values = new Float32Array(n), match = new Float32Array(n), tex = new Uint8Array(4 * n);
+    let rainCells = 0;
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      const rain = src[i + 3] >= 128, mm = rain ? decodeColor(src[i], src[i + 1], src[i + 2]) : 0, lv = level(mm);
       values[p] = mm;
-      dst[i] = rain ? 1 + Math.round(254 * level(mm)) : 0;
-      dst[i + 1] = dst[i + 2] = 0;
-      dst[i + 3] = rain ? 255 : 0;
+      match[p] = rain ? 0.4 + 0.6 * lv : 0;
+      tex[i] = rain ? 1 + Math.round(254 * lv) : 0;
+      tex[i + 3] = rain ? 255 : 0;
       if (rain) rainCells++;
     }
-    texture.needsUpdate = true;
-    hasImage = true;
+    return { timeStr: time, time: Date.parse(time), values, match, tex, rainCells };
+  }
+
+  // Uusin kuva (time) ja sen liike edellisestä kuvasta (prevTime). Uusi kuva vaihtuu edellisen tilalle
+  // liukuen, ja kumpikin liikkuu omalla liikkeellään.
+  async function setTime(time, prevTime) {
+    const frame = await loadFrame(time);
+    const before = !prevTime ? null : latest?.timeStr === prevTime ? latest : await loadFrame(prevTime).catch(() => null);
+    frame.period = before && frame.time > before.time ? frame.time - before.time : FRAME_MS;
+    frame.field = before && frame.time > before.time ? estimateMotion(before.match, frame.match, area.w, area.h) : null;
+    latest = frame;
+    frame.slot = current?.slot === 0 ? 1 : 0;
+    const slot = slots[frame.slot], m = slot.motion.image.data;
+    slot.radar.image.data.set(frame.tex);
+    slot.radar.needsUpdate = true;
+    const f = frame.field, enc = (v) => Math.round(128 + Math.max(-1, Math.min(1, v / VMAX)) * 127);
+    for (let i = 0; i < bw * bh; i++) {
+      m[4 * i] = f ? enc(f.vx[i]) : 128;
+      m[4 * i + 1] = f ? enc(f.vy[i]) : 128;
+    }
+    slot.motion.needsUpdate = true;
+    previous = current;
+    current = frame;
+    fadeStart = performance.now();
     labelKey = null;
     map.triggerRepaint();
   }
 
+  // Liike kuvan ajasta nykyhetkeen kuvaväleinä (enintään TAU_MAX).
+  const tauOf = (frame) => Math.min(TAU_MAX, Math.max(0, (Date.now() - frame.time) / frame.period));
+
+  // Tutkan ruudukon siirtymä (dx, dy ruutua) verkon paikkana (Mercator) kärjen v kohdalla
+  // naapurikärkien avulla.
+  function gridToPos(v, dx, dy) {
+    const i = v % NX, j = (v - i) / NX, a = i < NX - 1 ? v + 1 : v - 1, b = j < NY - 1 ? v + NX : v - NX;
+    const g11 = grid[2 * a] - grid[2 * v], g21 = grid[2 * a + 1] - grid[2 * v + 1];
+    const g12 = grid[2 * b] - grid[2 * v], g22 = grid[2 * b + 1] - grid[2 * v + 1], det = g11 * g22 - g12 * g21;
+    const di = (g22 * dx - g12 * dy) / det, dj = (g11 * dy - g21 * dx) / det;
+    return [(pos[3 * a] - pos[3 * v]) * di + (pos[3 * b] - pos[3 * v]) * dj, (pos[3 * a + 1] - pos[3 * v + 1]) * di + (pos[3 * b + 1] - pos[3 * v + 1]) * dj, di, dj];
+  }
+
   // Lukemat kameran ympäriltä verkon kärjistä s kärjen välein, joka toinen rivi puolikkaan välin
   // sivussa. Lukema tulee kärkeen, jos sen ruudussa ja ainakin kuudessa ympäröivässä ruudussa sataa
-  // (ei yksittäisiin läiskiin eikä reunoille); arvo on niiden geometrinen keskiarvo.
+  // (ei yksittäisiin läiskiin eikä reunoille); arvo on niiden geometrinen keskiarvo. Lukema liikkuu
+  // sateen mukana; sen korkeus on kärjen ja TAU_MAX:n päässä olevan kärjen maanpinnasta korkeampi.
   function buildLabels(ci, cj, s) {
-    const ground = geom.getAttribute("aGround").array, R = 10 * s;
+    const ground = geom.getAttribute("aGround").array, R = 10 * s, { values, field } = current;
     let n = 0;
     for (let j = Math.max(0, Math.ceil((cj - R) / s) * s); j <= Math.min(NY - 1, cj + R) && n < LABEL_CAP; j += s) {
       const off = (j / s) % 2 ? s / 2 : 0;
@@ -480,7 +690,11 @@ export function createRadar(map, { layer, visible = true, attribution }) {
         }
         if (count < 7) continue;
         const mm = Math.exp(sum / count), row = nearestValue(mm);
-        inst.aBase.setXYZ(n, pos[3 * v], pos[3 * v + 1], ground[v]);
+        const [mx, my] = field ? motionAt(field, grid[2 * v], grid[2 * v + 1]) : [0, 0];
+        const [ox, oy, di, dj] = gridToPos(v, mx, my);
+        const i2 = Math.min(NX - 1, Math.max(0, i + Math.round(di * TAU_MAX))), j2 = Math.min(NY - 1, Math.max(0, j + Math.round(dj * TAU_MAX)));
+        inst.aBase.setXYZ(n, pos[3 * v], pos[3 * v + 1], Math.max(ground[v], ground[j2 * NX + i2]));
+        inst.aMotion.setXY(n, ox, oy);
         inst.aInvCos.setX(n, invCos[v]);
         inst.aRow.setX(n, row);
         inst.aAspect.setX(n, atlas.aspects[row]);
@@ -493,7 +707,7 @@ export function createRadar(map, { layer, visible = true, attribution }) {
   }
 
   function draw(map, ctx) {
-    const on = shown && hasGround && hasImage;
+    const on = shown && hasGround && current != null;
     mesh.visible = on;
     labels.visible = on && ctx.zoom >= LABEL_MINZOOM;
     if (!on) return;
@@ -502,6 +716,16 @@ export function createRadar(map, { layer, visible = true, attribution }) {
     uniforms.uCenterElev.value = ctx.centerElev;
     uniforms.uCosC.value = ctx.cosC;
     uniforms.uExag.value = ctx.exag;
+    const fade = previous ? Math.min(1, (ctx.now - fadeStart) / FADE_MS) : 1;
+    if (fade >= 1) previous = null;
+    const old = previous ?? current;
+    uniforms.uRadar.value = slots[current.slot].radar;
+    uniforms.uMotion.value = slots[current.slot].motion;
+    uniforms.uTau.value = tauOf(current);
+    uniforms.uRadarOld.value = slots[old.slot].radar;
+    uniforms.uMotionOld.value = slots[old.slot].motion;
+    uniforms.uTauOld.value = tauOf(old);
+    uniforms.uFade.value = fade;
 
     // Pisarat: solukoko kahden potenssina (m) kameran kohdan mittakaavasta, ajelehtiminen ja kameran
     // kohta tutkan ruudukossa jakson monikertaan pyöristettynä (uAnchor).
@@ -515,8 +739,16 @@ export function createRadar(map, { layer, visible = true, attribution }) {
     // näkyvät puoliksi ja pisarat sulautuvat pintaan.
     const f = Math.min(1, Math.max(0, (L - Math.log2(g0) - 0.35) / 0.3));
     uniforms.uGrainMix.value = f * f * (3 - 2 * f);
-    drift[0] = (drift[0] + DRIFT_DIR[0] * DRIFT_PX * mpp * dt) % PERIOD;
-    drift[1] = (drift[1] - DRIFT_DIR[1] * DRIFT_PX * mpp * dt) % PERIOD; // ruudukon rivit kasvavat etelään
+    const field = current.field;
+    if (field && tauOf(current) < TAU_MAX) {
+      // Sateen mukana (koko kuvan mediaaniliike; kuvio näytetään kohdasta vM - siirtymä).
+      const k = (GRID * 1000 * dt) / current.period;
+      drift[0] = (drift[0] - field.gx * k) % PERIOD;
+      drift[1] = (drift[1] - field.gy * k) % PERIOD;
+    } else if (!field) {
+      drift[0] = (drift[0] + DRIFT_DIR[0] * DRIFT_PX * mpp * dt) % PERIOD;
+      drift[1] = (drift[1] - DRIFT_DIR[1] * DRIFT_PX * mpp * dt) % PERIOD; // ruudukon rivit kasvavat etelään
+    }
     uniforms.uDrift.value.set(drift[0], drift[1]);
     const [E, N] = TM(c.lng, c.lat);
     uniforms.uAnchor.value.set(Math.floor((E - area.e0) / PERIOD) * PERIOD, Math.floor((area.n1 - N) / PERIOD) * PERIOD);
@@ -538,10 +770,25 @@ export function createRadar(map, { layer, visible = true, attribution }) {
   }
 
   return {
-    // Pisarat liikkuvat, joten sateen ollessa näkyvissä kartta piirretään jatkuvasti (lähes aina
-    // niin tehdään joka tapauksessa ajoneuvojen takia). Kaukaa pisaroita ei näy.
-    drawable: { object: group, draw, animating: () => shown && hasGround && hasImage && rainCells > 0 && map.getZoom() >= ANIMATE_ZOOM },
+    // Sade ja pisarat liikkuvat, joten sateen ollessa näkyvissä kartta piirretään jatkuvasti (lähes
+    // aina niin tehdään joka tapauksessa ajoneuvojen takia). Kaukaa pisaroita ei näy, mutta kuvan
+    // vaihtuminen näytetään.
+    drawable: {
+      object: group, draw,
+      animating: () => shown && hasGround && current != null && (previous != null || (current.rainCells > 0 && map.getZoom() >= ANIMATE_ZOOM)),
+    },
     setTime,
+    // Selitteeseen: sateen liike (koko alueen mediaani) tai tieto vanhasta kuvasta.
+    motionText() {
+      if (!current) return "";
+      if (Date.now() - current.time > TAU_MAX * current.period) return "Uudempaa tutkakuvaa ei ole saatavilla, joten sade on pysäytetty.";
+      const f = current.field;
+      if (!f) return "";
+      const kmh = (Math.hypot(f.gx, f.gy) * GRID) / 1000 / (current.period / 3600000);
+      if (kmh < 3) return "Sade pysyy lähes paikallaan.";
+      const dirs = ["pohjoiseen", "koilliseen", "itään", "kaakkoon", "etelään", "lounaaseen", "länteen", "luoteeseen"];
+      return `Sade liikkuu noin ${Math.round(kmh)} km/h ${dirs[Math.round(((Math.atan2(f.gx, -f.gy) / D2R + 360) % 360) / 45) % 8]}.`;
+    },
     setVisible(on) {
       shown = on;
       map.setLayoutProperty("sadetutka", "visibility", on ? "visible" : "none");

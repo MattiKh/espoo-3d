@@ -42,7 +42,17 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
   omalla skaalalla sinisestä violetin ja purppuran kautta tummanpunaiseen (`RADAR_STOPS`), jotta sade
   erottuu vihreästä maastosta. Varjostin pehmentää ruudut (kuutiollinen B-spline) ja leikkaa reunan,
   joten yksittäinen ruutu on pyöreä läiskä ja voimakkuus liukuu ruudusta toiseen.
-  Pinnalla on pieniä pisaroita, jotka tuikkivat ja ajelehtivat hitaasti itä-kaakkoon. Ne ovat
+  Sade liikkuu tutkakuvien välillä: kahden peräkkäisen kuvan (5 min välein) vertailusta arvioidaan
+  liike 8 km:n lohkoittain (16 km:n ikkuna, siirtymä ensin karkeasti 2 km:n ruuduin ±8 km ja sitten
+  tarkemmin 1 km:n ruuduin osaruudun tarkkuudella). Lohkot, joissa ei sada tai joissa vertailulla ei
+  ole selvää minimiä, sekä naapureistaan poikkeavat lohkot täytetään naapureista, ja kenttä
+  tasoitetaan. Varjostin siirtää sadetta kuvan ajasta nykyhetkeen jatkuvasti (enintään 15 min;
+  vanhempi kuva jää paikalleen, ja selite kertoo siitä), ja uusi kuva liukuu edellisen tilalle
+  neljässä sekunnissa, joten sade ei napsahda uuteen kohtaan. Lukemat ja pisarat liikkuvat sateen
+  mukana, ja selitteessä on koko alueen liike (esim. "Sade liikkuu noin 60 km/h koilliseen").
+  Esimerkkikuvissa liike pienensi kuvan vaihtumisen hyppyä noin 60 %; loppu on sadealueiden
+  muodon muutosta, jonka liukuma tasoittaa.
+  Pinnalla on pieniä pisaroita, jotka tuikkivat. Ne ovat
   sateen värisiä ja 90 % peittäviä, joten ne erottuvat läpikuultavasta pinnasta, ja voimakkaassa
   sateessa niitä on tiheämmässä. Pisaran koko on näytöllä lähes vakio (solun koko kahden potenssein;
   koosta toiseen liu'utaan vain lyhyellä zoomausvälillä, jottei pisaroita ole puoliksi kahdessa
