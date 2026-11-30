@@ -31,8 +31,21 @@ const MOVE = 250; // m: simuloitavat ajoradat valitaan uudelleen, kun keskipiste
 const STEP = 0.1; // s: simuloinnin aika-askel
 const MAX_STEPS = 4; // askelta piirtokertaa kohden: pidempi tauko (esim. taustalla) ei kuroudu kiinni
 const HEIGHT_STEP = 10; // m: korkeus haetaan näin tiheästi ajoradan varrelta
-const HEIGHT_BUDGET = 250; // korkeuskyselyä piirtokertaa kohden
-const HEIGHT_RECHECK = 4000; // ms: korkeudet haetaan kerran uudelleen, kun maastomalli on tarkentunut
+const HEIGHT_BUDGET = 600; // korkeuskohtaa piirtokertaa kohden (ajorata lasketaan kerralla yhteyksineen)
+// ms: lähellä olevien ajoratojen korkeudet lasketaan uudelleen, sillä 3D-siltojen ruudut ja tarkempi
+// maastomalli latautuvat vähitellen.
+const HEIGHT_RECHECK = 8000;
+// Tien pystykaarevuuden raja: kaltevuus saa muuttua enintään näin paljon (m) HEIGHT_STEP-välillä
+// (toinen differenssi; tiesuunnittelun pystykaarteet ovat noin 0,02 m, joten todelliset mäet säilyvät).
+const CURVE_MAX = 0.15;
+// Profiilin sovitus: suurin kaltevuus (korostettuna; teillä todellisuudessa enintään noin 7 %), yksittäisen
+// kohdan suurin veto (m; kannen ja maan ero on suurempi, joten väärä vaihtoehto ei vedä tietä) ja tasojen väli (m).
+const GRADE_MAX = 0.1, DATA_CAP = 3, BIN = 0.25;
+const CONTEXT = 300; // m: edeltäjästä ja seuraajasta mukana sovituksessa (leveän eritasoliittymän alla kansi jatkuu ~100 m)
+// Auton pystyliike: korkeus seuraa tietä jousena (ominaistaajuus rad/s), jonka kiihtyvyys on rajattu
+// (m/s², maaston korostus mukana), joten profiilin muutos tai liitos ei näy hyppynä. Tätä suurempi ero
+// (m) on aineiston korjaus (esim. siltaruutu latautui), ja auto siirretään heti, jottei se leiju.
+const VERTICAL_OMEGA = 6, VERTICAL_ACC = 1.5, VERTICAL_SNAP = 10;
 const LIFT = 0.15; // m maanpinnan yläpuolella (kuten transit.js)
 const MODEL_EVERY = 30000; // ms: liikennemäärät ja nopeudet lasketaan uudelleen
 const FRESH = 15 * 60000; // ms: tätä vanhempaa mittausta ei käytetä
@@ -137,7 +150,7 @@ function loadNetwork(d) {
       i, kind, lanes, o0: o0 / 10, w: w / 10, limit, vmax: limit / 3.6, bridge: !!(flags & 1), tunnel: !!(flags & 2),
       name: name >= 0 ? d.nimet[name] : null, a, b, x, y, s, nx, ny, n, len, box: [x0, y0, x1, y1],
       next: [], prev: [], nextMap: new Map(), signals: [], zip: null,
-      cars: Array.from({ length: lanes }, () => []), heights: null, heightPass: 0,
+      cars: Array.from({ length: lanes }, () => []), target: null, heightAt: 0, retryAt: 0,
       flow: 0, typical: 0, ratio: 1, speed: (limit / 3.6) * FREE, near: [], dirTo: null,
       inflow: 0, feedLanes: null, credit: Math.random(),
     };
@@ -254,30 +267,124 @@ const laneLat = (L, lane) => L.o0 - lane * L.w;
 
 // Korkeus (absoluuttinen, maaston korostus mukana) matkalla s, tai null, jos sitä ei vielä ole.
 function heightOn(L, s) {
-  const h = L.heights;
+  const h = L.target;
   if (!h) return null;
-  const f = clamp(s / HEIGHT_STEP, 0, h.length - 1), i = Math.floor(f), j = Math.min(h.length - 1, i + 1), u = f - i;
-  const a = h[i], b = h[j];
-  if (Number.isNaN(a) || Number.isNaN(b)) return Number.isNaN(a) ? (Number.isNaN(b) ? null : b) : a;
-  return a + (b - a) * u;
+  const f = clamp(s / HEIGHT_STEP, 0, h.length - 1), i = Math.floor(f), j = Math.min(h.length - 1, i + 1);
+  return h[i] + (h[j] - h[i]) * (f - i);
 }
 
-// Ajoradan korkeus pisteessä: sillalla kansi (3D-silta tai kantakartan reunaviivat), muualla maanpinta
-// myös nostetun kannen alla (bridges.js), kuten transit.js:n groundAt OSM:n siltatiedon mukaan.
-function groundOf(map, L, s, centerElev, exag) {
+// Korkeusvaihtoehdot pisteessä ([korkeus, haitta]): maastomalli; nostetun sillan kohdalla myös
+// alkuperäinen maanpinta (kannen alla kulkeva tie); ajoradan suuntaiset 3D-siltojen kannet (niiden
+// kohdalla maastomalli on auki); OSM:n sillalla kantakartan reunaviivojen kansi (3D-sillan ruutu ei
+// ehkä ole vielä ladattu). Maastomalli on ensisijainen. Jos ajorata ei ole silta mutta maastomalli
+// on vieressä olevan sillan kannen tasolla (kantakartta), maastomalliin on leivottu risteävän sillan
+// kansi: se jätetään pois, ja profiili jatkuu naapurikohdista. Null, jos maastomallia ei vielä ole.
+function candidatesAt(map, L, s, centerElev, exag) {
   const [x, y] = posOn(L, s, 0, [0, 0]), lon = lonOf(x), lat = latOf(y);
   const q = map.queryTerrainElevation([lon, lat]);
-  if (q == null) return NaN;
-  const dem = q + centerElev;
-  if (L.bridge) {
-    const [tx, ty] = tangentAt(L, s);
-    const decks = gameDecksAt(lon, lat).filter((d) => d.k === "tie" && Math.abs(d.u[0] * tx + d.u[1] * ty) > 0.8);
-    if (decks.length) return Math.max(dem, Math.max(...decks.map((d) => d.z)) * exag);
-    const top = deckHeightAt(lon, lat);
-    return top == null ? dem : Math.max(dem, top * exag);
-  }
+  if (q == null) return null;
+  const dem = q + centerElev, top = L.bridge ? null : deckHeightAt(lon, lat);
+  const out = top != null && Math.abs(dem - top * exag) < 1.5 * exag ? [] : [[dem, 0]];
   const raw = rawElevationAt(lon, lat);
-  return raw == null ? dem : raw * exag;
+  if (raw != null) out.push([raw * exag, 0.3]);
+  const [tx, ty] = tangentAt(L, s);
+  for (const d of gameDecksAt(lon, lat)) {
+    if (d.k === "tie" && Math.abs(d.u[0] * tx + d.u[1] * ty) > 0.8) out.push([d.z * exag, 0.2]);
+  }
+  if (L.bridge) {
+    const top = deckHeightAt(lon, lat);
+    if (top != null) out.push([top * exag, 0.4]);
+  }
+  return out;
+}
+
+// Ajoradan korkeusprofiili HEIGHT_STEP-välein vankana sovituksena korkeustasoille (BIN): profiilin
+// kaltevuus on rajattu (GRADE_MAX), ja jokainen kohta vetää profiilia lähimpään vaihtoehtoonsa
+// (maastomalli, kansi tai sen alla oleva maa) enintään DATA_CAP verran. Siten maastomalliin leivottu
+// risteävän sillan kansi tai 3D-sillan aukko ei nosta tai painu tietä, koska tie ei voisi nousta niin
+// jyrkästi, mutta kannella kulkeva tie seuraa kantta (dynaaminen ohjelmointi, liukuvan ikkunan minimi).
+// Lopuksi pystykaarevuus rajataan (CURVE_MAX). Palauttaa käsiteltyjen kohtien määrän (0, jos
+// maastomallia ei vielä ole).
+function computeHeights(map, L, ctx) {
+  // Mukaan edeltäjän loppu ja seuraajan alku (vilkkaimmat), jotta lyhyen ajoradan profiili päätetään
+  // ympäristön mukaan eikä laskentajärjestys vaikuta (esim. ajorata, jonka puolet on risteävän sillan alla).
+  // Yhteys jatkuu ketjuna vilkkaimpia edeltäjiä ja seuraajia pitkin, kunnes CONTEXT täyttyy.
+  const back = [], ahead = [];
+  for (let X = L, d = 0; d < CONTEXT; ) {
+    X = X.prev.reduce((a, p) => (!a || p.flow > a.flow ? p : a), null);
+    if (!X) break;
+    for (let sx = X.len - HEIGHT_STEP; sx > 0 && d < CONTEXT; sx -= HEIGHT_STEP, d += HEIGHT_STEP) back.push([X, sx]);
+  }
+  for (let X = L, d = 0; d < CONTEXT; ) {
+    X = X.next.reduce((a, x) => (!a || x.flow > a.flow ? x : a), null);
+    if (!X) break;
+    for (let sx = HEIGHT_STEP; sx < X.len && d < CONTEXT; sx += HEIGHT_STEP, d += HEIGHT_STEP) ahead.push([X, sx]);
+  }
+  const n = Math.ceil(L.len / HEIGHT_STEP) + 1, pre = back.length, cands = [];
+  let lo = Infinity, hi = -Infinity, own = 0;
+  const add = (X, sx) => {
+    const c = candidatesAt(map, X, sx, ctx.centerElev, ctx.exag);
+    for (const [h] of c ?? []) { lo = Math.min(lo, h); hi = Math.max(hi, h); }
+    cands.push(c ?? []);
+    return c != null;
+  };
+  for (let k = pre - 1; k >= 0; k--) add(...back[k]);
+  for (let i = 0; i < n; i++) own += add(L, Math.min(L.len, i * HEIGHT_STEP)) ? 1 : 0;
+  for (const [X, sx] of ahead) add(X, sx);
+  if (!own || lo === Infinity) return 0;
+  lo -= 1;
+  const M = cands.length, B = Math.ceil((hi + 1 - lo) / BIN) + 1, cap = DATA_CAP * ctx.exag;
+  const reach = Math.max(1, Math.floor((GRADE_MAX * ctx.exag * HEIGHT_STEP) / BIN));
+  const data = (i, y) => {
+    let best = cands[i].length ? cap : 0;
+    for (const [h, pen] of cands[i]) best = Math.min(best, Math.abs(y - h) + pen);
+    return best;
+  };
+  let cost = new Float64Array(B), next = new Float64Array(B);
+  const from = new Int32Array(M * B), dq = new Int32Array(B);
+  for (let b = 0; b < B; b++) cost[b] = data(0, lo + b * BIN);
+  for (let i = 1; i < M; i++) {
+    // Pienin edellinen kustannus ikkunassa b ± reach (kaltevuusraja).
+    let head = 0, tail = 0;
+    for (let b = 0; b < B + reach; b++) {
+      if (b < B) {
+        while (tail > head && cost[dq[tail - 1]] >= cost[b]) tail--;
+        dq[tail++] = b;
+      }
+      const c = b - reach;
+      if (c < 0) continue;
+      while (dq[head] < c - reach) head++;
+      next[c] = cost[dq[head]] + data(i, lo + c * BIN);
+      from[i * B + c] = dq[head];
+    }
+    [cost, next] = [next, cost];
+  }
+  let b = 0;
+  for (let k = 1; k < B; k++) if (cost[k] < cost[b]) b = k;
+  const fit = new Float32Array(M);
+  for (let i = M - 1; i >= 0; i--) {
+    fit[i] = lo + b * BIN;
+    if (i) b = from[i * B + b];
+  }
+  const out = fit.slice(pre, pre + n);
+  const lim = CURVE_MAX * ctx.exag;
+  for (let it = 0; it < 40; it++) {
+    let worst = 0;
+    for (let i = 1; i + 1 < n; i++) {
+      const d2 = out[i - 1] - 2 * out[i] + out[i + 1];
+      if (Math.abs(d2) <= lim) continue;
+      out[i] = (out[i - 1] + out[i + 1] - Math.sign(d2) * lim) / 2;
+      worst = Math.max(worst, Math.abs(d2) - lim);
+    }
+    if (worst < 0.01) break;
+  }
+  L.target = out;
+  L.heightAt = ctx.now;
+  // Aiemmin lasketut seuraajat, joiden alku ei kohtaa tämän loppua, lasketaan uudelleen.
+  for (const N of L.next) {
+    if (N.target && N.heightAt < L.heightAt && Math.abs(N.target[0] - out[n - 1]) > 1) N.heightAt = 0;
+  }
+  return M;
 }
 
 // ------------------------------------------------------------ liikennemäärät ja nopeudet
@@ -474,14 +581,13 @@ function updateDomain(cx, cy) {
   for (const L of domain) {
     if (next.has(L)) continue;
     for (const list of L.cars) { carCount -= list.length; list.length = 0; }
-    L.heights = null;
+    L.target = null;
   }
   const added = [...next].filter((L) => !domain.has(L));
   domain = next;
   for (const L of added) {
-    L.heights = new Float32Array(Math.ceil(L.len / HEIGHT_STEP) + 1).fill(NaN);
-    L.heightPass = 0;
-    L.heightNext = 0;
+    L.target = null;
+    L.retryAt = 0;
   }
   updateEntries();
   for (const L of added) populate(L);
@@ -1095,7 +1201,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     } else {
       unwatch?.();
       unwatch = null;
-      for (const L of domain) { for (const list of L.cars) list.length = 0; L.heights = null; }
+      for (const L of domain) { for (const list of L.cars) list.length = 0; L.target = null; }
       domain = new Set();
       domainRef = null;
       entries = [];
@@ -1104,26 +1210,29 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     emit();
   }
 
-  // Korkeudet ajoratojen varrelta piirtokerroittain; yksi uusintakierros maastomallin tarkennuttua.
-  function fillHeights(ctx) {
+  // Korkeusprofiilit ajoradoittain piirtokerroittain (HEIGHT_BUDGET): ensin puuttuvat, sitten
+  // näkyvän alueen ajoradat uudelleen HEIGHT_RECHECK-välein vanhimmasta alkaen.
+  function fillHeights(ctx, cx, cy) {
     let budget = HEIGHT_BUDGET;
     for (const L of domain) {
-      if (budget <= 0) break;
-      const h = L.heights;
-      if (!h || L.heightPass > 1 || (L.heightPass === 1 && ctx.now - L.heightAt < HEIGHT_RECHECK)) continue;
-      for (; L.heightNext < h.length && budget > 0; L.heightNext++, budget--) {
-        const i = L.heightNext;
-        if (L.heightPass === 0 && !Number.isNaN(h[i])) continue;
-        const z = groundOf(map, L, Math.min(L.len, i * HEIGHT_STEP), ctx.centerElev, ctx.exag);
-        if (!Number.isNaN(z)) h[i] = z;
-      }
-      if (L.heightNext >= h.length) {
-        L.heightNext = 0;
-        L.heightPass = L.heightPass === 0 || h.some(Number.isNaN) ? 1 : 2; // puuttuvat haetaan uudelleen
-        L.heightAt = ctx.now;
-      }
+      if (budget <= 0) return;
+      if (L.target || ctx.now < L.retryAt) continue;
+      const used = computeHeights(map, L, ctx);
+      if (used) budget -= used;
+      else L.retryAt = ctx.now + 1000; // maastomallia ei vielä ole
+    }
+    const near = RADIUS + 200, stale = [...domain].filter((L) => {
+      if (!L.target || ctx.now - L.heightAt < HEIGHT_RECHECK) return false;
+      const [x0, y0, x1, y1] = L.box, dx = Math.max(x0 - cx, 0, cx - x1), dy = Math.max(y0 - cy, 0, cy - y1);
+      return dx * dx + dy * dy < near * near;
+    });
+    stale.sort((a, b) => a.heightAt - b.heightAt);
+    for (const L of stale) {
+      if (budget <= 0) return;
+      budget -= Math.max(1, computeHeights(map, L, ctx));
     }
   }
+
 
   const m4 = new THREE.Matrix4(), tmp = [0, 0], tmp2 = [0, 0];
 
@@ -1156,7 +1265,8 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     return h == null ? null : h;
   }
 
-  function placePart(c, s, ctx, front, len, mesh, trim, color, lat, latBack) {
+  // off: auton pystyliikkeen ero tien korkeuteen (verticalOffset).
+  function placePart(c, s, ctx, front, len, mesh, trim, color, lat, latBack, off) {
     const fz = pointBack(c, s, front, lat, tmp);
     const bz = pointBack(c, s, front + len, latBack, tmp2);
     if (fz == null || bz == null) return null;
@@ -1164,11 +1274,30 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     const mx = (fx + bx) / 2, my = (fy + by) / 2, lon = lonOf(mx), lat2 = latOf(my);
     const k = ctx.cosC / Math.cos(lat2 * D2R);
     const wx = (mercX(lon) - ctx.cmx) / ctx.sc, wy = -(mercY(lat2) - ctx.cmy) / ctx.sc;
-    const wz = ((fz + bz) / 2 - ctx.centerElev + LIFT) * k;
+    const wz = ((fz + bz) / 2 + off - ctx.centerElev + LIFT) * k;
     const yaw = Math.atan2(-(fx - bx), fy - by), pitch = Math.atan2(fz - bz, len);
     put(mesh, color, wx, wy, wz, yaw, pitch, k);
     put(trim, null, wx, wy, wz, yaw, pitch, k);
     return [wx, wy, wz, k];
+  }
+
+  // Auton pystyliike: keskikohdan korkeus seuraa tien korkeutta zc jousena, jonka kiihtyvyys on rajattu
+  // (VERTICAL_ACC). Tien nousunopeus (rajattu kaltevuuteen 12 %) on mukana, joten mäessä auto ei jää
+  // tiestä jälkeen, mutta profiilin muutos tai ajoratojen liitos tasoittuu. Palauttaa eron tiehen (m).
+  function verticalOffset(c, zc, ctx) {
+    const dt = (ctx.now - (c.zAt ?? -Infinity)) / 1000;
+    if (c.z == null || dt > 0.5 || Math.abs(zc - c.z) > VERTICAL_SNAP * ctx.exag) {
+      c.z = c.zt = zc;
+      c.vz = 0;
+    } else if (dt > 0) {
+      const vmax = Math.max(1, c.v * 0.12 * ctx.exag), vt = clamp((zc - c.zt) / dt, -vmax, vmax), amax = VERTICAL_ACC * ctx.exag;
+      const a = clamp(VERTICAL_OMEGA ** 2 * (zc - c.z) + 2 * VERTICAL_OMEGA * (vt - c.vz), -amax, amax);
+      c.vz += a * dt;
+      c.z += c.vz * dt;
+      c.zt = zc;
+    }
+    c.zAt = ctx.now;
+    return c.z - zc;
   }
 
   // ahead: aika (s) viimeisestä simulointiaskeleesta. Askelten välissä paikka lasketaan nopeudesta ja
@@ -1190,13 +1319,16 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
           const slope = lcT < 1 && c.v > 0.5 ? (-c.lcFrom * 6 * lcT * (1 - lcT)) / LC_TIME / c.v : 0;
           posOn(L, s, lat, tmp);
           if ((tmp[0] - cx) ** 2 + (tmp[1] - cy) ** 2 > RADIUS * RADIUS) continue;
+          const zc = pointBack(c, s, c.len / 2, lat, tmp2);
+          if (zc == null) continue;
+          const off = verticalOffset(c, zc, ctx);
           let at;
           if (c.type === 3) {
-            at = placePart(c, s, ctx, 0, 6.2, meshes.tractorCab, meshes.tractor, c.color, lat, lat - slope * 6.2);
-            if (at) placePart(c, s, ctx, 2.9, 13.6, meshes.trailer, meshes.trailerRest, c.box, lat - slope * 2.9, lat - slope * 16.5);
+            at = placePart(c, s, ctx, 0, 6.2, meshes.tractorCab, meshes.tractor, c.color, lat, lat - slope * 6.2, off);
+            if (at) placePart(c, s, ctx, 2.9, 13.6, meshes.trailer, meshes.trailerRest, c.box, lat - slope * 2.9, lat - slope * 16.5, off);
           } else {
             const [body, trim] = c.type === 0 ? [meshes.car, meshes.carTrim] : c.type === 1 ? [meshes.van, meshes.vanTrim] : [meshes.truckCab, meshes.truck];
-            at = placePart(c, s, ctx, 0, c.len, body, trim, c.color, lat, lat - slope * c.len);
+            at = placePart(c, s, ctx, 0, c.len, body, trim, c.color, lat, lat - slope * c.len, off);
           }
           if (!at) continue;
           const [wx, wy, wz, k] = at, e = ctx.e;
@@ -1227,7 +1359,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       emit();
     }
     if (!domainRef || Math.hypot(cx - domainRef[0], cy - domainRef[1]) > MOVE) updateDomain(cx, cy);
-    fillHeights(ctx);
+    fillHeights(ctx, cx, cy);
     const dt = lastFrame ? Math.min((ctx.now - lastFrame) / 1000, MAX_STEPS * STEP) : 0;
     lastFrame = ctx.now;
     acc += dt;
@@ -1310,5 +1442,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     stats() {
       return { autoja: carCount, ajoratoja: domain.size, tulijoita: entries.length, asemia: stationDirs.length, ...summary };
     },
+    // Vianetsintää varten (selaimen konsoli): ajoradat ja simuloitava alue.
+    inspect: () => ({ links, domain }),
   };
 }

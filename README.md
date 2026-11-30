@@ -620,9 +620,23 @@ tavalliseen verrattuna.
   alue on 1,5 km keskipisteestä ja valitaan uudelleen, kun keskipiste siirtyy 250 m.
 - **Piirto:** autot ovat yksinkertaisia malleja (henkilö- ja pakettiautot värikkäinä, kuorma-autot
   ja rekat ohjaamon ja perävaunun väreissä; rekan perävaunu kääntyy erikseen) joukkoliikenteen
-  3D-tasolla. Korkeus haetaan ajoradan varrelta 10 metrin välein: sillalla kannesta, muualla
-  maastosta myös nostetun kannen alla (`bridges.js`). Tunnelissa autot eivät näy. OSM:n rampit
-  alkavat pääväylän keskilinjalta, joten auton sivusuuntainen paikka tasoitetaan ajoradan vaihtuessa.
+  3D-tasolla. Tunnelissa autot eivät näy. OSM:n rampit alkavat pääväylän keskilinjalta, joten auton
+  sivusuuntainen paikka tasoitetaan ajoradan vaihtuessa.
+- **Korkeus:** ajoradan korkeusprofiili lasketaan 10 metrin välein vaihtoehdoista: maastomalli,
+  nostetun kannen alla alkuperäinen maanpinta, ajoradan suuntaiset 3D-siltojen kannet ja OSM:n
+  sillalla kantakartan kansi (`bridges.js`). Jos ajorata ei ole silta mutta maastomalli on vieressä
+  olevan sillan kannen tasolla, maastomalliin on leivottu risteävän sillan kansi, ja kohta jätetään
+  pois. Profiili sovitetaan vankasti korkeustasoille (dynaaminen ohjelmointi): kaltevuus on enintään
+  10 % (korostettuna; todellisuudessa noin 7 %), ja yksittäinen kohta voi vetää profiilia enintään
+  3 m, joten esimerkiksi Leppävaarassa Turunväylän leveän eritasoliittymän alla maastomallin
+  kansikorkeus ei nosta Kehä I:tä mäelle. Sovituksessa on mukana 300 m edeltäjää ja seuraajaa, jotta
+  lyhyen ajoradan korkeus päätetään ympäristön mukaan, ja lopuksi tien pystykaarevuus rajataan.
+  Lähellä olevien ajoratojen profiilit lasketaan uudelleen 8 s:n välein, koska 3D-siltojen ruudut ja
+  tarkempi maastomalli latautuvat vähitellen (zoomaustasolla 16 osa rannan teistä on karkeassa
+  mallissa vedenpinnan tasolla). Auton korkeus seuraa profiilia jousena, jonka pystykiihtyvyys on
+  rajattu (1,5 m/s² korostettuna) ja jossa tien nousunopeus on mukana, joten mäessä auto pysyy
+  tiessä, mutta profiilin muutos tai ajoratojen liitos ei näy hyppynä (yli 10 m:n korjaus tehdään
+  heti).
 
 ## Lentokoneet
 
