@@ -1141,10 +1141,10 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     return true;
   }
 
-  // Kohta auton keulasta taaksepäin matkan d päässä: [x, y, korkeus] (edellisillä ajoradoilla, jos
-  // auto on vasta siirtynyt), tai null.
-  function pointBack(c, d, lat, out) {
-    let s = c.s - d, L = c.link, la = lat;
+  // Kohta auton keulasta (matkalla front) taaksepäin matkan d päässä: [x, y, korkeus] (edellisillä
+  // ajoradoilla, jos auto on vasta siirtynyt), tai null.
+  function pointBack(c, front, d, lat, out) {
+    let s = front - d, L = c.link, la = lat;
     for (let i = 0; s < 0 && i < c.trail.length; i++) {
       L = c.trail[i].link;
       la = c.trail[i].lat;
@@ -1156,9 +1156,9 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     return h == null ? null : h;
   }
 
-  function placePart(c, ctx, front, len, mesh, trim, color, lat, latBack) {
-    const fz = pointBack(c, front, lat, tmp);
-    const bz = pointBack(c, front + len, latBack, tmp2);
+  function placePart(c, s, ctx, front, len, mesh, trim, color, lat, latBack) {
+    const fz = pointBack(c, s, front, lat, tmp);
+    const bz = pointBack(c, s, front + len, latBack, tmp2);
     if (fz == null || bz == null) return null;
     const fx = tmp[0], fy = tmp[1], bx = tmp2[0], by = tmp2[1];
     const mx = (fx + bx) / 2, my = (fy + by) / 2, lon = lonOf(mx), lat2 = latOf(my);
@@ -1171,7 +1171,9 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     return [wx, wy, wz, k];
   }
 
-  function drawCars(ctx) {
+  // ahead: aika (s) viimeisestä simulointiaskeleesta. Askelten välissä paikka lasketaan nopeudesta ja
+  // kiihtyvyydestä, jotta autot liikkuvat joka piirtokerralla (askeleita on kymmenen sekunnissa).
+  function drawCars(ctx, ahead) {
     for (const mesh of Object.values(meshes)) mesh.count = 0;
     const c0 = map.getCenter(), [cx, cy] = [(c0.lng - ORIGIN_LON) * M_LON, (c0.lat - ORIGIN_LAT) * M_LAT];
     for (const L of domain) {
@@ -1181,19 +1183,20 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       if (dx * dx + dy * dy > RADIUS * RADIUS) continue;
       for (const list of L.cars) {
         for (const c of list) {
-          const lc = c.lcFrom * (1 - smooth(c.lcT));
-          const lat = laneLat(L, c.lane) + lc + c.shift;
+          const ds = c.acc < 0 && c.v + c.acc * ahead < 0 ? (c.v * c.v) / (-2 * c.acc) : c.v * ahead + 0.5 * c.acc * ahead * ahead;
+          const s = c.s + Math.max(0, ds), lcT = Math.min(1, c.lcT + ahead / LC_TIME);
+          const lat = laneLat(L, c.lane) + c.lcFrom * (1 - smooth(lcT)) + c.shift * Math.exp(-Math.max(0, ds) / SHIFT_DECAY);
           // Kaistanvaihdossa perä on vielä vanhemmalla kohdalla: auto kääntyy hieman.
-          const slope = c.lcT < 1 && c.v > 0.5 ? (-c.lcFrom * 6 * c.lcT * (1 - c.lcT)) / LC_TIME / c.v : 0;
-          posOn(L, c.s, lat, tmp);
+          const slope = lcT < 1 && c.v > 0.5 ? (-c.lcFrom * 6 * lcT * (1 - lcT)) / LC_TIME / c.v : 0;
+          posOn(L, s, lat, tmp);
           if ((tmp[0] - cx) ** 2 + (tmp[1] - cy) ** 2 > RADIUS * RADIUS) continue;
           let at;
           if (c.type === 3) {
-            at = placePart(c, ctx, 0, 6.2, meshes.tractorCab, meshes.tractor, c.color, lat, lat - slope * 6.2);
-            if (at) placePart(c, ctx, 2.9, 13.6, meshes.trailer, meshes.trailerRest, c.box, lat - slope * 2.9, lat - slope * 16.5);
+            at = placePart(c, s, ctx, 0, 6.2, meshes.tractorCab, meshes.tractor, c.color, lat, lat - slope * 6.2);
+            if (at) placePart(c, s, ctx, 2.9, 13.6, meshes.trailer, meshes.trailerRest, c.box, lat - slope * 2.9, lat - slope * 16.5);
           } else {
             const [body, trim] = c.type === 0 ? [meshes.car, meshes.carTrim] : c.type === 1 ? [meshes.van, meshes.vanTrim] : [meshes.truckCab, meshes.truck];
-            at = placePart(c, ctx, 0, c.len, body, trim, c.color, lat, lat - slope * c.len);
+            at = placePart(c, s, ctx, 0, c.len, body, trim, c.color, lat, lat - slope * c.len);
           }
           if (!at) continue;
           const [wx, wy, wz, k] = at, e = ctx.e;
@@ -1232,7 +1235,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       step(STEP);
       acc -= STEP;
     }
-    drawCars(ctx);
+    drawCars(ctx, acc);
   }
 
   // Klikattu auto: lähin piirretty auto enintään 14 px:n päässä.

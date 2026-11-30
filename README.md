@@ -603,7 +603,9 @@ tavalliseen verrattuna.
   mukaan.
   Ajoradan keskinopeus on vapaan liikenteen nopeus (rajoitus + 3 %) kerrottuna lähimpien pisteiden
   mitatulla nopeudella suhteessa pisteen vapaan liikenteen nopeuteen.
-- **Simulointi** (0,1 s:n askelin): autot ajavat kaistoja pitkin älykkään kuljettajan mallilla
+- **Simulointi** (0,1 s:n askelin; piirrossa auton paikka lasketaan askelten väliin sen nopeudesta ja
+  kiihtyvyydestä, joten autot liikkuvat joka piirtokerralla kuten muut ajoneuvot): autot ajavat
+  kaistoja pitkin älykkään kuljettajan mallilla
   (IDM: henkilöauto, pakettiauto, kuorma-auto ja rekka omine kiihtyvyyksineen ja aikaväleineen,
   kuorma-autot enintään 83 km/h). Liittymässä reitti valitaan lähtevien ajoratojen määrien
   suhteessa 1,5 km eteenpäin, ja kaistaa vaihdetaan reitin ja päättyvän kaistan mukaan (sitä
