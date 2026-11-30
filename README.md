@@ -448,8 +448,9 @@ navigointinapit ovat seurannan ajan piilossa; paneeli on yhtä läpikuultava (`-
   (`public/metrotunnel.js`) piirretään vain, jos kamera on maan alla; se on jäänyt aiemmasta
   katutason kyytinäkymästä. Seurannassa kameran korkeusraja pitää sen maan yläpuolella
   tavallisissa maastonmuodoissa.
-- "Lopeta seuranta" tai Esc palauttaa näkymän, josta kyytiin hypättiin; osoiterivin näkymä pysyy
-  seurannan ajan siinä. Paneelin paikkanapit päättävät seurannan heti. Jos kulkuneuvo katoaa
+- "Lopeta seuranta" tai Esc nostaa kameran hieman ylemmäs kulkuneuvon nykyiseltä kohdalta
+  (1,5 zoomaustasoa, suunta ja kallistus ennallaan), ja kartta jää siihen. Osoiterivin näkymä pysyy
+  seurannan ajan siinä, josta kyytiin hypättiin, ja päivittyy lopetettaessa. Paneelin paikkanapit päättävät seurannan heti. Jos kulkuneuvo katoaa
   datasta (vuoro päättyy, ajoneuvo ajaa Espoon ulkopuolelle tai sijainti ei päivity), näkymä jää
   sen viimeiseen sijaintiin ja palkki kertoo seurannan päättyneen. Seurattavan ajoneuvon HFP-ruutu
   pysyy tilattuna, vaikka näkymä siirtyisi toiseen ruutuun.

@@ -5,8 +5,8 @@
 // Kartan oma raahaus ja kierto ovat seurannan ajan pois päältä; zoomausta (rulla, nipistys, +/−)
 // ja kallistusta (hiirellä vetäminen ylös tai alas) ohjataan täällä, sillä MapLibren omat eleet
 // pysähtyisivät, kun näkymä asetetaan joka ruudussa.
-// Poistuttaessa palataan näkymään, josta kyytiin hypättiin. Leveällä näytöllä oikeassa alakulmassa
-// on seurannan ajan pienkartta (pienkartta.js).
+// Lopetettaessa kamera nousee hieman ylemmäs kulkuneuvon kohdalta (EXIT_LIFT), ja kartta jää siihen.
+// Leveällä näytöllä oikeassa alakulmassa on seurannan ajan pienkartta (pienkartta.js).
 import { createMinimap } from "./pienkartta.js";
 
 const D2R = Math.PI / 180;
@@ -23,6 +23,7 @@ const EARTH_CIRC = 40075016.686;
 const LEAD = 0.3; // näkymän yläreunan täyte korkeuden osuutena: kulkuneuvo noin 65 % ylhäältä
 const ENTER_MS = 1500;
 const EXIT_MS = 1200;
+const EXIT_LIFT = 1.5; // zoomaustasoa: lopetettaessa kamera nousee noin 2,8-kertaiseen etäisyyteen
 const TURN_MS = 600; // kulkusuunnan muutosten pehmennys
 const ZOOM_MS = 120; // zoomauksen pehmennys
 const NOTE_MS = 5000;
@@ -155,8 +156,12 @@ export function createRide(map, { onEnd }) {
     apply(v);
   }
 
-  // Näkymä, johon jäädään, kun kulkuneuvo katoaa: sen viimeinen sijainti keskelle.
-  const endView = () => ({ ...(view ?? currentView()), center: { lng: pose.lon, lat: pose.lat }, padding: saved.view.padding });
+  // Näkymä, johon jäädään: kulkuneuvon viimeinen sijainti keskelle, suunta ja kallistus ennallaan,
+  // ja kamera lift zoomaustasoa ylempänä.
+  const endView = (lift = 0) => {
+    const v = view ?? currentView();
+    return { ...v, zoom: v.zoom - lift, center: { lng: pose.lon, lat: pose.lat }, padding: saved.view.padding };
+  };
 
   function leave(v, note = null) {
     if (!saved || leaving) return;
@@ -277,13 +282,13 @@ export function createRide(map, { onEnd }) {
       minimap.start(p, color);
       update(p);
     },
-    // Lopeta-nappi ja Esc: takaisin näkymään, josta kyytiin hypättiin.
+    // Lopeta-nappi ja Esc: kamera nousee hieman ylemmäs kulkuneuvon nykyiseltä kohdalta.
     exit,
     // Heti pois seurannasta ilman siirtymää (esim. paneelista valittu paikka lennättää kartan muualle).
     stop() { if (saved) restore(null); },
   };
 
   function exit() {
-    if (saved) leave(saved.view);
+    if (saved && pose) leave(endView(EXIT_LIFT));
   }
 }
