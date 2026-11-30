@@ -8,8 +8,9 @@
 // omalla skaalalla (RADAR_STOPS: sinisestä tummanpunaiseen), joka erottuu vihreästä maastosta.
 // Varjostin pehmentää ruudut kuutiollisella B-splinillä ja leikkaa reunan kohdasta EDGE: yksittäinen
 // ruutu on pyöreä läiskä, isommat alueet pyöreäreunaisia, ja voimakkuus liukuu ruudusta toiseen.
-// Pinnalla on hitaasti ajelehtivia, tuikkivia pisaroita (rakeisuus), ja sen päällä on voimakkuuden
-// lukemat (mm/h) sateen värisinä läpikuultavina teksteinä tasaisin välein.
+// Pinnalla on hitaasti ajelehtivia, tuikkivia pisaroita sateen värisinä ja lähes peittävinä, joten ne
+// erottuvat läpikuultavasta pinnasta. Pinnan päällä on voimakkuuden lukemat (mm/h) sateen värisinä
+// läpikuultavina teksteinä tasaisin välein.
 //
 // Pinta on 500 metrin välein oleva verkko. Sen korkeus on lähiympäristön (±STEP) korkein maanpinta
 // korostettuna kuten kartalla + LIFT, joten mäet eivät puhkaise pintaa. Maanpinta luetaan harvasta
@@ -23,7 +24,8 @@ const REGION = [[22.9, 59.4], [26.6, 61.0]]; // kartan rajat (maxBounds) ja reun
 const GRID = 500, GRID_E = 400, GRID_N = 150; // m: tutkan ruudun koko ja ruutujen reunat (mod 500) TM35FIN:ssä
 const STEP = 500; // m: verkon väli
 const LIFT = 90; // m maanpinnan yläpuolella
-const OPACITY = [0.42, 0.62]; // peittävyys heikoimmassa ja voimakkaimmassa sateessa
+const OPACITY = [0.3, 0.5]; // pinnan peittävyys heikoimmassa ja voimakkaimmassa sateessa
+const DROP_OPACITY = 0.9; // pisaran peittävyys
 // Voimakkuus (mm/h) välille 0…1 logaritmisesti: tekstuurissa ja väriskaalassa.
 const MM_MIN = 0.07, MM_MAX = 80;
 const level = (mm) => Math.min(1, Math.max(0, Math.log(mm / MM_MIN) / Math.log(MM_MAX / MM_MIN)));
@@ -33,7 +35,7 @@ const FMI_RAMP = [[7, "#6CEBF3"], [14, "#58C797"], [34, "#409857"], [86, "#F1F35
   [398, "#EB951A"], [1000, "#E85616"], [2513, "#CE0202"], [6313, "#830A46"]];
 // Pisarat: solun koko näytöllä (px) kameran kohdalla, ajelehtiminen (px/s, suunta itä-kaakkoon)
 // ja kuvion jakso (m), jonka monikertoina solut ja siirtymä pysyvät paikallaan.
-const GRAIN_PX = 6, DRIFT_PX = 7, DRIFT_DIR = [Math.cos(-20 * Math.PI / 180), Math.sin(-20 * Math.PI / 180)], PERIOD = 8192;
+const GRAIN_PX = 7, DRIFT_PX = 7, DRIFT_DIR = [Math.cos(-20 * Math.PI / 180), Math.sin(-20 * Math.PI / 180)], PERIOD = 8192;
 const ANIMATE_ZOOM = 9; // tätä kauempaa pisaroita ei näy, joten karttaa ei piirretä niiden takia jatkuvasti
 // Lukemat: väli näytöllä (px, tutkan ruudukon kahden potenssin monikertoina), tekstirivin korkeus
 // (px; teksti on noin 60 % rivistä), kaukaisin zoomaus ja enimmäismäärä.
@@ -91,8 +93,9 @@ const VERTEX = `
   }`;
 
 // Pisarat solukoossa g (m): kussakin solussa satunnaisessa kohdassa oleva pieni piste, joka tuikkii
-// omassa tahdissaan; osa soluista on tyhjiä (density). Solun tunnus toistuu jakson PERIOD välein,
-// joten kuvio ja siirtymä pysyvät jatkuvina. aa: solun koko näytön kuvapisteinä käänteisesti.
+// omassa tahdissaan (ei kuitenkaan katoa kokonaan); osa soluista on tyhjiä (density). Solun tunnus
+// toistuu jakson PERIOD välein, joten kuvio ja siirtymä pysyvät jatkuvina. aa: solun koko näytön
+// kuvapisteinä käänteisesti.
 const DROPS = `
   float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -104,10 +107,10 @@ const DROPS = `
     vec2 id = mod(cell, ${PERIOD.toFixed(1)} / g);
     float h = hash12(id), h2 = hash12(id + 17.0), h3 = hash12(id + 41.0);
     vec2 c = 0.25 + 0.5 * vec2(h2, h3);
-    float r = 0.15 + 0.1 * h3;
+    float r = 0.21 + 0.1 * h3;
     float d = length(f - c);
-    float dotMask = 1.0 - smoothstep(r - aa, r + aa, d);
-    float twinkle = 0.5 + 0.5 * sin(uTime * (1.1 + 1.6 * h2) + h * 6.2832);
+    float dotMask = 1.0 - smoothstep(r - 0.6 * aa, r + 0.6 * aa, d); // terävä reuna (noin 1 kuvapiste)
+    float twinkle = 0.675 + 0.325 * sin(uTime * (1.1 + 1.6 * h2) + h * 6.2832);
     return dotMask * twinkle * step(h, density) * (1.0 - smoothstep(0.2, 0.45, aa));
   }`;
 
@@ -141,15 +144,17 @@ const FRAGMENT = `
     if (cover <= 0.0) discard;
     float t = clamp((c.r / max(c.a, 1e-3) * 255.0 - 1.0) / 254.0, 0.0, 1.0);
     vec3 col = texture2D(uPalette, vec2(t, 0.5)).rgb;
-    // Pisarat kahdella koolla, joiden välillä liu'utaan zoomauksen mukaan (uGrainMix).
+    // Pisarat kahdella koolla, joiden välillä liu'utaan zoomauksen mukaan (uGrainMix); yleensä
+    // käytössä on vain toinen.
     float mpp = max(fwidth(vM.x), fwidth(vM.y)), density = 0.3 + 0.55 * t;
     vec2 m = vM + uDrift;
-    float grain = mix(drops(m, uGrain, density, mpp / uGrain), drops(m, 2.0 * uGrain, density, mpp / (2.0 * uGrain)), uGrainMix);
-    // Pisara on tummilla väreillä vaaleampi ja vaaleilla tummempi, jotta se erottuu kaikilla.
-    float lum = dot(col, vec3(0.299, 0.587, 0.114));
-    col = mix(col, mix(vec3(1.0), col * 0.45, smoothstep(0.45, 0.65, lum)), 0.55 * grain);
-    float alpha = cover * mix(uOpacity.x, uOpacity.y, t) * (1.0 + 0.6 * grain);
-    gl_FragColor = vec4(col, min(alpha, 1.0));
+    float g2 = 2.0 * uGrain, grain;
+    if (uGrainMix <= 0.0) grain = drops(m, uGrain, density, mpp / uGrain);
+    else if (uGrainMix >= 1.0) grain = drops(m, g2, density, mpp / g2);
+    else grain = mix(drops(m, uGrain, density, mpp / uGrain), drops(m, g2, density, mpp / g2), uGrainMix);
+    // Pisara on sateen värinen mutta lähes peittävä, joten se erottuu läpikuultavasta pinnasta.
+    float alpha = cover * mix(mix(uOpacity.x, uOpacity.y, t), ${DROP_OPACITY.toFixed(2)}, grain);
+    gl_FragColor = vec4(col, alpha);
   }`;
 
 // Lukemat: sadepinnan kohdalla oleva, näyttöön päin käännetty suorakaide. Rivin korkeus on uPx
@@ -506,7 +511,10 @@ export function createRadar(map, { layer, visible = true, attribution }) {
     uniforms.uTime.value = (ctx.now / 1000) % 3600;
     const L = Math.log2(Math.max(1, GRAIN_PX * mpp)), g0 = 2 ** Math.min(11, Math.floor(L));
     uniforms.uGrain.value = g0;
-    uniforms.uGrainMix.value = Math.min(1, L - Math.log2(g0));
+    // Koosta toiseen vaihdetaan vain lyhyellä zoomausvälillä, sillä vaihdon aikana molemmat kuviot
+    // näkyvät puoliksi ja pisarat sulautuvat pintaan.
+    const f = Math.min(1, Math.max(0, (L - Math.log2(g0) - 0.35) / 0.3));
+    uniforms.uGrainMix.value = f * f * (3 - 2 * f);
     drift[0] = (drift[0] + DRIFT_DIR[0] * DRIFT_PX * mpp * dt) % PERIOD;
     drift[1] = (drift[1] - DRIFT_DIR[1] * DRIFT_PX * mpp * dt) % PERIOD; // ruudukon rivit kasvavat etelään
     uniforms.uDrift.value.set(drift[0], drift[1]);

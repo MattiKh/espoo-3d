@@ -33,8 +33,8 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
   `?puut=0`). Aiemmin pohjana oli Espoon ilmakuva (vuodet 1976–2024); se poistettiin, kun
   pelillinen maasto kattoi koko Espoon.
 - Sadetutka (Ilmatieteen laitos) näyttää sateen voimakkuuden (mm/h) pyöreäreunaisina alueina
-  läpikuultavana värikerroksena 90 m maanpinnan yläpuolella (`public/sadetutka.js`). Peittävyys on
-  heikossa sateessa 42 % ja kasvaa voimakkaassa 62 %:iin.
+  läpikuultavana värikerroksena 90 m maanpinnan yläpuolella (`public/sadetutka.js`). Pinnan peittävyys
+  on heikossa sateessa 30 % ja kasvaa voimakkaassa 50 %:iin.
   Tutkakuva on 500 metrin ruudukko TM35FIN-koordinaatistossa; se haetaan WMS:stä kerran koko kartan
   alueelta niin, että yksi kuvapiste on yksi tutkan ruutu. Kuvan värit muunnetaan takaisin sateen
   voimakkuudeksi Ilmatieteen laitoksen väriskaalalla (haetaan selitteen JSON-muodosta; väri liukuu
@@ -42,10 +42,11 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
   omalla skaalalla sinisestä violetin ja purppuran kautta tummanpunaiseen (`RADAR_STOPS`), jotta sade
   erottuu vihreästä maastosta. Varjostin pehmentää ruudut (kuutiollinen B-spline) ja leikkaa reunan,
   joten yksittäinen ruutu on pyöreä läiskä ja voimakkuus liukuu ruudusta toiseen.
-  Pinnalla on pieniä pisaroita, jotka tuikkivat ja ajelehtivat hitaasti itä-kaakkoon. Voimakkaassa
-  sateessa pisaroita on tiheämmässä, ja ne ovat tummilla väreillä vaaleita ja vaaleilla tummia. Pisaran
-  koko on näytöllä vakio (solun koko kahden potenssein, joiden välillä liu'utaan), ja kauempana olevat
-  häivytetään, jottei kuvio välky. Pisaroiden takia kartta piirretään jatkuvasti, kun sadetta on ja
+  Pinnalla on pieniä pisaroita, jotka tuikkivat ja ajelehtivat hitaasti itä-kaakkoon. Ne ovat
+  sateen värisiä ja 90 % peittäviä, joten ne erottuvat läpikuultavasta pinnasta, ja voimakkaassa
+  sateessa niitä on tiheämmässä. Pisaran koko on näytöllä lähes vakio (solun koko kahden potenssein;
+  koosta toiseen liu'utaan vain lyhyellä zoomausvälillä, jottei pisaroita ole puoliksi kahdessa
+  koossa), ja kauempana olevat häivytetään, jottei kuvio välky. Pisaroiden takia kartta piirretään jatkuvasti, kun sadetta on ja
   zoomaus on vähintään 9 (yleensä niin tehdään joka tapauksessa ajoneuvojen takia).
   Sadealueen päällä on voimakkuuden lukemia (esim. "2 mm/h") sateen värisinä läpikuultavina teksteinä
   tummalla reunuksella. Lukemat ovat noin 280 kuvapisteen välein tutkan ruudukossa (väli vaihtuu
