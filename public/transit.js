@@ -1145,32 +1145,57 @@ function cameraUnderground(map, centerElev) {
 }
 
 // Yleiskuvan pisteet: ympyrä, jolla on valkoinen reuna. Piirretään joka ruudussa ajoneuvon
-// tasoitetusta sijainnista, joten pisteetkin liikkuvat pehmeästi.
-const DOT_CAP = 3000;
-const dotPos = new Float32Array(DOT_CAP * 3), dotCol = new Float32Array(DOT_CAP * 3);
+// tasoitetusta sijainnista, joten pisteetkin liikkuvat pehmeästi. Kun kulkusuunta tiedetään,
+// ympyrässä on terävä kärki menosuuntaan: muoto on ympyrän ja kärjen kupera verho, ja kärki on
+// DOT_TIP säteen päässä keskeltä (1,6: kärjen kulma noin 77°). Suunta (dotDir: itä, pohjoinen)
+// käännetään näytön suunnaksi projisoimalla toinen piste DIR_PROBE metrin päähän.
+const DOT_CAP = 3000, DOT_TIP = 1.6, DIR_PROBE = 10;
+const dotPos = new Float32Array(DOT_CAP * 3), dotCol = new Float32Array(DOT_CAP * 3), dotDir = new Float32Array(DOT_CAP * 2);
 const dotColors = Object.fromEntries(Object.entries({ ...COLORS, ship: "#1d6fa5", lataus: "#f5b700" }).map(([k, hex]) => [k, col(hex)]));
 const dots = (() => {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(dotPos, 3).setUsage(THREE.DynamicDrawUsage));
   g.setAttribute("color", new THREE.BufferAttribute(dotCol, 3).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute("dir", new THREE.BufferAttribute(dotDir, 2).setUsage(THREE.DynamicDrawUsage));
   const m = new THREE.ShaderMaterial({
-    uniforms: { uRadius: { value: 5 }, uStroke: { value: 1.2 }, uOpacity: { value: 1 }, uPixelRatio: { value: 1 } },
+    uniforms: { uRadius: { value: 5 }, uStroke: { value: 1.2 }, uOpacity: { value: 1 }, uPixelRatio: { value: 1 }, uViewport: { value: new THREE.Vector2(1, 1) } },
     vertexShader: `
       uniform float uRadius, uStroke, uPixelRatio;
+      uniform vec2 uViewport;
+      attribute vec2 dir;
       varying vec3 vColor;
+      varying vec2 vDir;
       void main() {
         vColor = color;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = 2.0 * (uRadius + uStroke + 1.0) * uPixelRatio;
+        vDir = vec2(0.0);
+        if (dot(dir, dir) > 0.25) {
+          vec4 ahead = projectionMatrix * modelViewMatrix * vec4(position + vec3(dir * ${DIR_PROBE.toFixed(1)}, 0.0), 1.0);
+          vec2 s = (ahead.xy / ahead.w - gl_Position.xy / gl_Position.w) * uViewport;
+          if (dot(s, s) > 1e-12) vDir = normalize(s);
+        }
+        gl_PointSize = 2.0 * (uRadius * ${DOT_TIP.toFixed(2)} + uStroke + 1.0) * uPixelRatio;
       }`,
     fragmentShader: `
       uniform float uRadius, uStroke, uOpacity;
       varying vec3 vColor;
+      varying vec2 vDir;
       void main() {
-        float r = length(gl_PointCoord * 2.0 - 1.0) * (uRadius + uStroke + 1.0);
-        float outer = 1.0 - smoothstep(uRadius + uStroke - 0.5, uRadius + uStroke + 0.5, r);
+        vec2 p = (gl_PointCoord * 2.0 - 1.0) * (uRadius * ${DOT_TIP.toFixed(2)} + uStroke + 1.0);
+        p.y = -p.y; // näytön y ylöspäin kuten vDir
+        float d = length(p) - uRadius;
+        if (vDir != vec2(0.0)) {
+          // Menosuunta +y:ksi, symmetrinen x. Kärki (0, D) ja sivun tangenttipiste T ympyrällä.
+          vec2 q = vec2(abs(dot(p, vec2(vDir.y, -vDir.x))), dot(p, vDir));
+          float D = uRadius * ${DOT_TIP.toFixed(2)}, s = uRadius / D;
+          vec2 n = vec2(sqrt(1.0 - s * s), s), T = uRadius * n, u = vec2(-n.y, n.x); // n: sivun normaali
+          float t = dot(q - T, u), L = length(vec2(0.0, D) - T);
+          if (t >= L) d = length(q - vec2(0.0, D));
+          else if (t > 0.0) d = dot(q - T, n);
+        }
+        float outer = 1.0 - smoothstep(uStroke - 0.5, uStroke + 0.5, d);
         if (outer <= 0.0) discard;
-        float fill = 1.0 - smoothstep(uRadius - 0.5, uRadius + 0.5, r);
+        float fill = 1.0 - smoothstep(-0.5, 0.5, d);
         gl_FragColor = vec4(mix(vec3(1.0), vColor, fill), outer * uOpacity);
         #include <colorspace_fragment>
       }`,
@@ -2209,6 +2234,8 @@ function draw(gl, matrix) {
       dotPos[3 * nDots] = wx; dotPos[3 * nDots + 1] = wy; dotPos[3 * nDots + 2] = z;
       const colr = dotColors[v.kind];
       dotCol[3 * nDots] = colr.r; dotCol[3 * nDots + 1] = colr.g; dotCol[3 * nDots + 2] = colr.b;
+      const h = v.guessed ? null : v.heading ?? v.dir; // arvattua suuntaa ei näytetä
+      dotDir[2 * nDots] = h?.[0] ?? 0; dotDir[2 * nDots + 1] = h?.[1] ?? 0;
       v.dot = toScreen(e, wx, wy, z, W, H);
       v.dotAt = now;
       nDots++;
@@ -2220,6 +2247,8 @@ function draw(gl, matrix) {
       const z = -centerElev * (cosC / Math.cos(lat * D2R));
       dotPos[3 * nDots] = wx; dotPos[3 * nDots + 1] = wy; dotPos[3 * nDots + 2] = z;
       dotCol[3 * nDots] = shipDot.r; dotCol[3 * nDots + 1] = shipDot.g; dotCol[3 * nDots + 2] = shipDot.b;
+      const known = sh.targetHeading != null; // paikallaan olevan aluksen kulkusuunta (cog) on satunnainen
+      dotDir[2 * nDots] = known ? Math.sin(sh.heading) : 0; dotDir[2 * nDots + 1] = known ? Math.cos(sh.heading) : 0;
       sh.dot = toScreen(e, wx, wy, z, W, H);
       sh.dotAt = now;
       nDots++;
@@ -2235,6 +2264,7 @@ function draw(gl, matrix) {
       const z = (car.elev - centerElev) * (cosC / Math.cos(car.lat * D2R));
       dotPos[3 * nDots] = wx; dotPos[3 * nDots + 1] = wy; dotPos[3 * nDots + 2] = z;
       dotCol[3 * nDots] = chargeDot.r; dotCol[3 * nDots + 1] = chargeDot.g; dotCol[3 * nDots + 2] = chargeDot.b;
+      dotDir[2 * nDots] = dotDir[2 * nDots + 1] = 0; // seisoo latauksessa: ei suuntaa
       car.dot = toScreen(e, wx, wy, z, W, H);
       car.dotAt = now;
       nDots++;
@@ -2243,10 +2273,12 @@ function draw(gl, matrix) {
     u.uRadius.value = Math.min(5.5, Math.max(2.5, 2.5 + ((zoom - 9) / 5) * 3));
     u.uOpacity.value = Math.min(1, Math.max(0, (DOT_MAXZOOM - zoom) / 1));
     u.uPixelRatio.value = gl.drawingBufferWidth / W;
+    u.uViewport.value.set(W, H);
   }
   dots.geometry.setDrawRange(0, nDots);
   dots.geometry.attributes.position.needsUpdate = true;
   dots.geometry.attributes.color.needsUpdate = true;
+  dots.geometry.attributes.dir.needsUpdate = true;
 
   if (zoom >= MODEL_MINZOOM) {
     const scale = Math.min(MAX_ENLARGE, Math.max(1, 2 ** ((15 - zoom) * 0.6)));

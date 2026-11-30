@@ -402,7 +402,9 @@ Espoossa tai Kauniaisissa tai enintään 300 metrin päässä niiden rajasta.
   paikassa), ja metro näytetään seitsemän sekuntia jäljessä, jotta liike voidaan laskea askelten
   väliltä tasaiseksi.
 - Kaukaa katsottaessa ajoneuvot ovat pisteitä, jotka piirretään joka ruudussa samasta tasoitetusta
-  sijainnista kuin mallit, joten nekin liikkuvat pehmeästi.
+  sijainnista kuin mallit, joten nekin liikkuvat pehmeästi. Kun kulkusuunta tiedetään, pisteessä on
+  terävä kärki menosuuntaan (myös aluksilla, joiden keulan suunta tiedetään); arvattua suuntaa
+  (esim. juuri ilmestynyt kaukojuna) ei näytetä.
 - Linjanumerot ovat karttakuvan päällä olevia läpikuultavia elementtejä, joita siirretään joka
   ruudussa ajoneuvon mukana.
 - Lähikuvassa tilataan vain näkymän ympäristön HFP-ruudut. Taustalle jääneen välilehden
