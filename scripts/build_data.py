@@ -1469,22 +1469,26 @@ HSY_MUNICIPALITIES = {
 }
 
 
-def build_kauniainen():
-    """Kauniaisen raja ja nimen paikka kartalle. Tilastokeskuksen 1:1 000 000 -raja on karkea
-    (11 pistettä), joten raja otetaan HSY:n seutukartasta, joka osuu Espoon kaupunginosarajoihin
-    muutaman metrin tarkkuudella. Nimi sijoitetaan alueen sisälle kauimmaksi reunoista."""
-    log("Kauniainen (HSY:n seutukartan kuntaraja)")
+def build_kuntarajat():
+    """Espoon ja Kauniaisen rajat kartalle: Kauniaisen alue (tummennus) ja rajaviivat. Tilastokeskuksen
+    1:1 000 000 -raja on karkea (Kauniaisessa 11 pistettä), joten rajat otetaan HSY:n seutukartasta,
+    joka osuu Espoon kaupunginosarajoihin muutaman metrin tarkkuudella. Espoon viivana on vain
+    ulkoreuna, koska sen reikä on Kauniaisen raja (sama viiva kahdesti sotkisi katkoviivan)."""
+    log("Espoon ja Kauniaisen rajat (HSY:n seutukartan kuntarajat)")
     raw = http_get(HSY_WFS, HSY_MUNICIPALITIES, os.path.join(CACHE, "hsy_kunnat.json"))
     with open(raw, encoding="utf-8") as fh:
-        f = next(f for f in json.load(fh)["features"] if f["properties"].get("nimi") == "Kauniainen")
-    polys = geom_polygons(f["geometry"])
-    coords = [[[[round(x, 6), round(y, 6)] for x, y in ring] for ring in poly] for poly in polys]
-    poly = max(coords, key=lambda p: abs(signed_area(p[0])))
+        kunnat = {f["properties"].get("nimi"): f for f in json.load(fh)["features"]}
+    coords = lambda nimi: [[[[round(x, 6), round(y, 6)] for x, y in ring] for ring in poly]
+                           for poly in geom_polygons(kunnat[nimi]["geometry"])]
+    kauniainen = coords("Kauniainen")
     feats = [
-        {"type": "Feature", "properties": {"nimi": "Kauniainen"}, "geometry": {"type": "MultiPolygon", "coordinates": coords}},
-        {"type": "Feature", "properties": {"nimi": "KAUNIAINEN"}, "geometry": {"type": "Point", "coordinates": label_point(poly)}},
+        {"type": "Feature", "properties": {"nimi": "Kauniainen"}, "geometry": {"type": "MultiPolygon", "coordinates": kauniainen}},
+        {"type": "Feature", "properties": {"raja": "Espoo"},
+         "geometry": {"type": "MultiLineString", "coordinates": [poly[0] for poly in coords("Espoo")]}},
+        {"type": "Feature", "properties": {"raja": "Kauniainen"},
+         "geometry": {"type": "MultiLineString", "coordinates": [poly[0] for poly in kauniainen]}},
     ]
-    write_geojson("kauniainen", feats, PUBLIC_DATA)
+    write_geojson("kuntarajat", feats, PUBLIC_DATA)
 
 
 def build_bridges():
@@ -5041,8 +5045,8 @@ def main():
         build_population()
     if want("raja"):
         build_boundary()
-    if want("raja") or want("kauniainen"):
-        build_kauniainen()
+    if want("raja") or want("kuntarajat"):
+        build_kuntarajat()
     if want("sillat"):
         build_bridges()
     if want("raiteet"):

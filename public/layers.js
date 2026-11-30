@@ -148,9 +148,9 @@ export const COUNTER_CLASSES = [
   ["pyora", "Pyöräily ja jalankulku", "#2a7fd4"],
 ];
 
-// Kauniainen on oma kaupunkinsa Espoon sisällä. Sen raja (HSY:n seutukartta), läpikuultava
-// tummennus ja nimi näkyvät aina (build_data.py, build_kauniainen).
-export const KAUNIAINEN = "data/kauniainen.geojson";
+// Espoon ja Kauniaisen rajat (HSY:n seutukartta) näkyvät aina mustana katkoviivana, ja Kauniainen
+// (oma kaupunkinsa Espoon sisällä) on läpikuultavasti tummennettu (build_data.py, build_kuntarajat).
+export const KUNTARAJAT = "data/kuntarajat.geojson";
 
 // Sadetutkan väriskaala ja selite sateen voimakkuuden (mm/h) mukaan: sinisestä violetin ja
 // purppuran kautta tummanpunaiseen, jotta sade erottuu vihreästä maastosta (sadetutka.js).

@@ -21,11 +21,11 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
   Määrittelyt ovat tiedostossa `public/layers.js` (`LAYERS`).
 - Kaupunginosan nimi on alueen rakennusten keskellä, koska kaupunginosien rajat ulottuvat
   usein merelle (`kaupunginosat_nimet.geojson`, `build_data.py kaupunginosat`).
-- Kauniainen on oma kaupunkinsa Espoon sisällä: raja näkyy aina katkoviivana, alue on hieman
-  tummennettu ja nimi KAUNIAINEN näkyy alueen keskellä (`kauniainen.geojson`,
-  `build_data.py kauniainen`). Raja on HSY:n seutukartasta, koska Tilastokeskuksen
-  1:1 000 000 -raja on karkea; Kauniaisesta ei ole 3D-rakennuksia, koska ne tulevat Espoon
-  aineistoista.
+- Espoon ja Kauniaisen rajat näkyvät aina mustana paksuna katkoviivana, myös merellä kulkevat
+  rajat. Kauniainen on oma kaupunkinsa Espoon sisällä, ja sen alue on hieman tummennettu
+  (`kuntarajat.geojson`, `build_data.py kuntarajat`). Rajat ovat HSY:n seutukartasta, koska
+  Tilastokeskuksen 1:1 000 000 -raja on karkea; Kauniaisesta ei ole 3D-rakennuksia, koska ne
+  tulevat Espoon aineistoista.
 - Rakennusten värityksenä on käyttötarkoitus (oletus), valmistumisvuosi, korkeus tai luonnolliset
   värit (ks. Rakennusten värit). 3D-rakennukset ja 3D-puut voi ottaa pois samasta kohdasta.
 - Pohjana on pelillinen maasto (ks. Pelillinen maasto): maanpeite tekstuureina, tiet viivoineen,

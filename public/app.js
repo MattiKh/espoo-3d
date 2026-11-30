@@ -1,6 +1,6 @@
 import {
   BUILDING_CLASSES, BUILDING_HEIGHT_STOPS, BUILDING_YEAR_STOPS, COUNTER_CLASSES, FIELD_LABELS, HIDDEN_FIELDS,
-  KAUNIAINEN, LANDMARKS, LANDUSE_CLASSES, LAYERS, POPUP_TITLES, RADAR_STOPS, TERRAIN_EXAGGERATION,
+  KUNTARAJAT, LANDMARKS, LANDUSE_CLASSES, LAYERS, POPUP_TITLES, RADAR_STOPS, TERRAIN_EXAGGERATION,
   WMS_SERVICES, detailRadius,
 } from "./layers.js";
 import { liftedTileUrl } from "./bridges.js";
@@ -227,16 +227,14 @@ function buildStyle() {
   }
   overlay.sort((a, b) => order[a.type] - order[b.type]);
   layers.push(...overlay.filter((l) => order[l.type] < 4));
-  // Kauniainen erottuu aina: läpikuultava tummennus ja katkoviivaraja 3D-rakennusten alla, nimi ylimpänä.
-  sources.kauniainen = { type: "geojson", data: KAUNIAINEN, attribution: ATTR_HSY };
-  const kauniainen = ["==", ["get", "nimi"], "Kauniainen"];
+  // Kuntarajat aina näkyvissä 3D-rakennusten alla: Kauniaisen läpikuultava tummennus ja Espoon ja
+  // Kauniaisen rajat mustana paksuna katkoviivana.
+  sources.kuntarajat = { type: "geojson", data: KUNTARAJAT, attribution: ATTR_HSY };
   layers.push(
-    { id: "kauniainen-tausta", type: "fill", source: "kauniainen", filter: kauniainen,
+    { id: "kauniainen-tausta", type: "fill", source: "kuntarajat", filter: ["==", ["get", "nimi"], "Kauniainen"],
       paint: { "fill-color": "#0b1a2a", "fill-opacity": 0.2 } },
-    { id: "kauniainen-reuna-varjo", type: "line", source: "kauniainen", filter: kauniainen, layout: { "line-join": "round" },
-      paint: { "line-color": "#0b1a2a", "line-opacity": 0.55, "line-width": ["interpolate", ["linear"], ["zoom"], 10, 3, 16, 6] } },
-    { id: "kauniainen-reuna", type: "line", source: "kauniainen", filter: kauniainen, layout: { "line-join": "round" },
-      paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 10, 1.3, 16, 2.6], "line-dasharray": [3, 2] } },
+    { id: "kuntarajat", type: "line", source: "kuntarajat", filter: ["has", "raja"], layout: { "line-join": "round" },
+      paint: { "line-color": "#000000", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2.5, 16, 6], "line-dasharray": [3, 2] } },
   );
   layers.push({
     id: "rakennukset", type: "fill-extrusion", source: "rakennukset", "source-layer": "rakennukset", minzoom: 11,
@@ -279,14 +277,6 @@ function buildStyle() {
       paint: { "text-color": "#1d2a35", "text-halo-color": "rgba(255,255,255,0.92)", "text-halo-width": 1.6 },
     });
   }
-  layers.push({
-    id: "kauniainen-nimi", type: "symbol", source: "kauniainen", filter: ["==", ["get", "nimi"], "KAUNIAINEN"], minzoom: 9,
-    layout: {
-      "text-field": ["get", "nimi"], "text-font": ["Noto Sans Bold"], "text-letter-spacing": 0.3,
-      "text-size": ["interpolate", ["linear"], ["zoom"], 9, 12, 15, 22], "text-allow-overlap": true,
-    },
-    paint: { "text-color": "#ffffff", "text-halo-color": "rgba(11,26,42,0.85)", "text-halo-width": 2 },
-  });
 
   return {
     version: 8,
