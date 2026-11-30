@@ -131,6 +131,7 @@ let detail = null; // { lon, lat, radius }: 3D-rakennusten ja kattojen alue läh
 
 const state = {
   trees: new URLSearchParams(location.search).get("puut") !== "0", // 3D-puut metsissä (pois: ?puut=0)
+  traffic: new URLSearchParams(location.search).get("autot") !== "0", // mallinnetut autot pääväylillä (pois: ?autot=0)
   overlayOpacity: 0.75,
   buildingColor: "luokka",
 };
@@ -362,6 +363,7 @@ map.on("load", () => {
   initGround();
   initCameras();
   initCounters();
+  initTraffic();
   refreshRadar();
   setInterval(refreshRadar, 120000);
 });
@@ -492,6 +494,14 @@ function renderLegends() {
 }
 
 function buildPanel() {
+  const cars = document.getElementById("liikennemalli");
+  cars.checked = state.traffic;
+  cars.addEventListener("change", () => {
+    state.traffic = cars.checked;
+    traffic?.setVisible(state.traffic);
+    document.getElementById("liikennemalli-status").textContent = traffic?.statusText() ?? "";
+  });
+
   const trees = document.getElementById("pelimaasto-puut");
   trees.checked = state.trees;
   trees.addEventListener("change", () => {
@@ -567,6 +577,29 @@ async function initTransit() {
   } catch (err) {
     console.error(err);
     status.textContent = "Reaaliaikaisia sijainteja ei saatu ladattua.";
+  }
+}
+
+// ------------------------------------------------------------ mallinnettu autoliikenne
+
+let traffic = null;
+
+// Pääväylien autot lähikuvassa (liikennemalli.js): määrät ja nopeudet LAM-pisteistä, autot
+// piirretään joukkoliikenteen 3D-tasolla (transit.js).
+async function initTraffic() {
+  const status = document.getElementById("liikennemalli-status");
+  try {
+    const [{ createTrafficModel }, { addExtra }] = await Promise.all([import("./liikennemalli.js"), import("./transit.js")]);
+    traffic = await createTrafficModel(map, { url: "data/liikennemalli.json", visible: state.traffic });
+    window.espooTraffic = traffic; // selaimen konsolia varten (esim. espooTraffic.stats())
+    addExtra(traffic.drawable);
+    const show = () => { status.textContent = traffic.statusText(); };
+    traffic.onUpdate(show);
+    map.on("zoomend", show);
+    show();
+  } catch (err) {
+    console.warn("Liikennemallia ei saatu ladattua", err);
+    status.textContent = "Liikennemallia ei saatu ladattua.";
   }
 }
 
@@ -807,6 +840,8 @@ function showLandmark(lngLat, l) {
 
 map.on("click", (e) => {
   if (transit?.click(e.point)) { popup.remove(); return; }
+  const modelCar = traffic?.pick(e.point);
+  if (modelCar) { popup.setLngLat(modelCar.lngLat).setDOMContent(modelCar.content).addTo(map); return; }
   const landmark = transit?.pickLandmark(e.point);
   if (landmark) { showLandmark(e.lngLat, landmark); return; }
   const camera = cameras?.pick(e.point) ?? counters?.pick(e.point);

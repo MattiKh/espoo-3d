@@ -131,8 +131,8 @@ const RAIL_DEFAULT_DIR = [Math.sin(74 * D2R), Math.cos(74 * D2R)];
 
 // ------------------------------------------------------------ 3D-mallit
 
-const col = (hex) => new THREE.Color(hex); // muuntaa sRGB-värin lineaariseksi
-const P = {
+export const col = (hex) => new THREE.Color(hex); // muuntaa sRGB-värin lineaariseksi
+export const P = {
   glass: col("#1d2731"), dark: col("#2b2f33"), tire: col("#161616"), roof: col("#c3c9ce"),
   gear: col("#8e969d"), light: col("#fff4c2"), red: col("#c62828"), sign: col("#ffb21a"),
   white: col("#f1f2ef"), bellows: col("#3a3d40"),
@@ -141,7 +141,7 @@ const P = {
 // Kolmioverkko suorakulmaisista ja viistetyistä kappaleista. Jokaisen kolmion normaali
 // käännetään osoittamaan kappaleen keskipisteestä poispäin, joten kulmien kiertosuunnalla
 // ei ole väliä.
-class Shape {
+export class Shape {
   pos = []; nor = []; col = [];
 
   tri(a, b, c, color, center) {

@@ -12,6 +12,7 @@ espoo_raja.geojson, kaupunginosat_nimet.geojson, sillat.json, raiteet.json, ajot
 """
 import collections
 import concurrent.futures as cf
+import datetime
 import gzip
 import hashlib
 import heapq
@@ -25,6 +26,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -2439,6 +2441,476 @@ def build_bus_roads():
         json.dump({"lahde": "© OpenStreetMap-tekijät (ODbL)", "tiet": tiet}, fh, separators=(",", ":"))
     log(f"  → ajotiet.json: {len(tiet)} tietä ({len(ends)} rampin tai ajoradan päätä), {points} pistettä, "
         f"{os.path.getsize(path) / 1e3:.0f} kt")
+
+
+# Mallinnettu autoliikenne pääväylillä (public/liikennemalli.js): moottori- ja kehäteiden ajoradat
+# rampeineen kaistoittain, liittymien kaistakytkennät ja liikennevalot (OpenStreetMap) sekä
+# Fintrafficin LAM-pisteiden paikat ajoradoilla ja tavalliset vuorokausiprofiilit, joiden varassa
+# selain jakaa mitatun liikenteen koko verkolle.
+TRAFFIC_MAIN = ("motorway", "trunk")
+TRAFFIC_LINK = ("motorway_link", "trunk_link")
+TRAFFIC_SPEED = {"motorway": 100, "trunk": 80, "motorway_link": 60, "trunk_link": 50}  # km/h, jos maxspeed puuttuu
+TRAFFIC_LINK_LANE = 3.5  # m: rampin kaistan leveys
+TRAFFIC_TOL = 0.5  # m: ajoradan muodon yksinkertaistus
+TRAFFIC_SIDE = 25.0  # m: liittymässä tien puoli katsotaan näin kaukaa solmusta
+TRAFFIC_STOP = 3.0  # m: pysäytysviiva näin paljon ennen liikennevalojen solmua
+LAM_API = "https://tie.digitraffic.fi/api/tms/v1"
+LAM_DAYS = 21  # päivää historiaa: kolme viikkoa, eli jokaista viikonpäivää kolme
+LAM_REACH = 40.0  # m: asema kytketään enintään näin kaukana olevaan ajorataan
+LAM_TURN = 45.0  # astetta: ajoradan ja aseman mittaussuunnan suurin ero
+LAM_WORKERS = 4  # samanaikaiset haut Digitrafficista
+# Raakadatan ajoneuvoluokat: 1 henkilö- tai pakettiauto (pituudesta), 2 kuorma-auto, 3 linja-auto,
+# 4–5 puoli- tai täysperävaunullinen kuorma-auto, 6–7 henkilöauto perävaunun kanssa.
+LAM_VAN_LENGTH = 5.6  # m: luokan 1 tätä pidempi on pakettiauto
+
+
+def fi_holiday(day):
+    """Onko päivä Suomessa pyhä tai aattopäivä, jolloin liikenne on kuin sunnuntaina."""
+    y = day.year
+    a, b, c = y % 19, y // 100, y % 100
+    d, e = b // 4, b % 4
+    g = (8 * b + 13) // 25
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    l_ = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 19 * l_) // 433
+    easter = datetime.date(y, (h + l_ - 7 * m + 90) // 25, (h + l_ - 7 * m + 33 * ((h + l_ - 7 * m + 90) // 25) + 19) % 32)
+    moving = {easter + datetime.timedelta(days=n) for n in (-2, 1, 39)}  # pitkäperjantai, 2. pääsiäispäivä, helatorstai
+    fixed = {(1, 1), (6, 1), (1, 5), (6, 12), (24, 12), (25, 12), (26, 12)}
+    midsummer = day.month == 6 and (day.weekday() == 4 and 19 <= day.day <= 25 or day.weekday() == 5 and 20 <= day.day <= 26)
+    all_saints = (day.month, day.day) in {(10, 31), (11, 1), (11, 2), (11, 3), (11, 4), (11, 5), (11, 6)} and day.weekday() == 5
+    return day in moving or (day.day, day.month) in fixed or midsummer or all_saints
+
+
+def fi_daytype(day):
+    """Päivätyyppi tavallisille profiileille: 0 ma–to, 1 pe, 2 la, 3 su tai pyhä (samoin selaimessa)."""
+    if fi_holiday(day) or day.weekday() == 6:
+        return 3
+    return {4: 1, 5: 2}.get(day.weekday(), 0)
+
+
+def lam_get(path, dest=None):
+    """Digitrafficin LAM-rajapinnan vastaus (tavuina), välimuistiin, jos dest on annettu. None, jos
+    sitä ei ole (esim. aseman päivä puuttuu); puuttuminen muistetaan tyhjänä tiedostona."""
+    if dest and os.path.exists(dest):
+        if not os.path.getsize(dest):
+            return None
+        with open(dest, "rb") as fh:
+            return fh.read()
+    url = LAM_API + path
+    headers = {"User-Agent": UA, "Digitraffic-User": "Espoo3D", "Accept-Encoding": "gzip"}
+    data = None
+    for attempt in range(3):
+        try:
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=180) as r:
+                    data = r.read()
+                    if r.headers.get("Content-Encoding") == "gzip":
+                        data = gzip.decompress(data)
+            except urllib.error.HTTPError as e:
+                if e.code in (403, 404):  # puuttuva tiedosto (historian tallennus vastaa 403)
+                    data = b""
+                else:
+                    raise
+            except Exception as e:
+                if "SSL" not in str(e) or not shutil.which("curl"):
+                    raise
+                # macOS:n järjestelmä-Pythonin TLS ei kelpaa kaikille palvelimille; curl kelpaa.
+                res = subprocess.run(["curl", "-s", "--compressed", "-w", "%{http_code}", "-H", f"User-Agent: {UA}",
+                                      "-H", "Digitraffic-User: Espoo3D", url], capture_output=True, timeout=180)
+                code, body = res.stdout[-3:], res.stdout[:-3]
+                if code in (b"403", b"404"):
+                    body = b""
+                elif code != b"200":
+                    raise RuntimeError(f"HTTP {code.decode()}")
+                data = body
+            break
+        except Exception as e:  # verkko- tai palvelinvirhe: yritä uudelleen
+            log(f"  LAM-haku {path}: virhe ({attempt + 1}/3): {e}")
+            time.sleep(5 * (attempt + 1))
+    if data is None:
+        raise RuntimeError(f"Lataus epäonnistui: {url}")
+    if dest:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest + ".part", "wb") as fh:
+            fh.write(data)
+        os.replace(dest + ".part", dest)
+    return data or None
+
+
+def lam_day(tms, day):
+    """Aseman yhden päivän ajoneuvot koottuna (välimuistiin): suunnittain ajoneuvot ja nopeuksien summa
+    vartin jaksoissa (96) ja ajoneuvoluokat tunneittain (24 × 6: henkilöauto, pakettiauto, kuorma-auto,
+    linja-auto, rekka, henkilöauto ja perävaunu). None, jos päivältä ei ole tietoja."""
+    dest = os.path.join(CACHE, "lam_historia", f"{tms}_{day:%Y%m%d}.json")
+    if os.path.exists(dest):
+        with open(dest, encoding="utf-8") as fh:
+            return json.load(fh) or None
+    raw = lam_get(f"/history/raw/lamraw_{tms}_{day.year % 100}_{day.timetuple().tm_yday}.csv")
+    out = None
+    if raw:
+        n = [[0] * 96 for _ in range(2)]
+        v = [[0] * 96 for _ in range(2)]
+        cls = [[0] * 144 for _ in range(2)]
+        group = {1: 0, 2: 2, 3: 3, 4: 4, 5: 4, 6: 5, 7: 5}
+        for line in raw.decode("ascii", "replace").splitlines():
+            f = line.split(";")
+            if len(f) < 13 or f[12] != "0" or f[9] not in ("1", "2"):
+                continue
+            try:
+                hour, minute, length, c, speed = int(f[3]), int(f[4]), float(f[7]), int(f[10]), int(f[11])
+            except ValueError:
+                continue
+            d = int(f[9]) - 1
+            slot = hour * 4 + minute // 15
+            if not 0 <= slot < 96:
+                continue
+            n[d][slot] += 1
+            v[d][slot] += speed
+            g = group.get(c, 0)
+            if g == 0 and length >= LAM_VAN_LENGTH:
+                g = 1
+            cls[d][hour * 6 + g] += 1
+        if sum(map(sum, n)):
+            out = {"n": n, "v": v, "luokat": cls}
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "w", encoding="utf-8") as fh:
+        json.dump(out or {}, fh, separators=(",", ":"))
+    return out
+
+
+def lam_profiles(tms, days):
+    """Aseman tavalliset profiilit suunnittain päivätyypeittäin (fi_daytype): ajoneuvoa tunnissa
+    vartin jaksoissa (päivien mediaani), keskinopeus tunneittain (km/h, ajoneuvoilla painotettu) ja
+    pakettiautojen, kuorma-autojen ja rekkojen osuudet tunneittain (promillea). None, jos dataa ei ole."""
+    per = collections.defaultdict(list)
+    for day in days:
+        data = lam_day(tms, day)
+        if data:
+            per[fi_daytype(day)].append(data)
+    if not per:
+        return None
+    out = []
+    for d in range(2):
+        maara, nopeus, luokat = [], [], []
+        for t in range(4):
+            group = per.get(t) or [x for k in (0, 1, 2, 3) for x in per.get(k, [])]  # puuttuva tyyppi: kaikki päivät
+            maara.append([round(sorted(x["n"][d][s] for x in group)[len(group) // 2] * 4) for s in range(96)])
+            speeds, shares = [], []
+            for h in range(24):
+                cnt = sum(x["n"][d][s] for x in group for s in range(h * 4, h * 4 + 4))
+                vs = sum(x["v"][d][s] for x in group for s in range(h * 4, h * 4 + 4))
+                speeds.append(round(vs / cnt) if cnt >= 5 else 0)
+                c = [sum(x["luokat"][d][h * 6 + g] for x in group) for g in range(6)]
+                tot = sum(c) or 1
+                shares += [round(1000 * c[1] / tot), round(1000 * c[2] / tot), round(1000 * c[4] / tot)]
+            # Hiljaisten tuntien nopeus puuttuu: lähin tunti, jolta se on.
+            for h in range(24):
+                if not speeds[h]:
+                    speeds[h] = next((speeds[(h + k) % 24] for j in range(1, 13) for k in (j, -j) if speeds[(h + k) % 24]), 0)
+            nopeus.append(speeds)
+            luokat.append(shares)
+        if not any(map(any, maara)):
+            out.append(None)
+            continue
+        out.append({"maara": maara, "nopeus": nopeus, "luokat": luokat})
+    return out if any(out) else None
+
+
+def lam_name(p, info):
+    """Aseman nimi: suomenkielinen nimi, tai jos se on tunnus (esim. Turunväylän asemilla "Ramppi 21102"
+    tai "LML014214"), aseman tunnisteesta johdettu (vt1_Espoo_Stensgård → Tie 1 Espoo Stensgård)."""
+    fi = (info.get("names") or {}).get("fi")
+    if fi and not re.match(r"^(Ramppi \d+|LML\d+)$|.*_", fi):
+        return fi
+    return re.sub(r"^(vt|kt|st|mt)(\d+)_", r"Tie \2 ", p["name"]).replace("_Wavetronix", "").replace("_", " ")
+
+
+def traffic_point_at(pts, dist, from_end):
+    """Piste dist metrin päässä murtoviivan alusta (tai lopusta) sitä pitkin."""
+    seq = pts[::-1] if from_end else pts
+    acc = 0.0
+    for (ax, ay), (bx, by) in zip(seq, seq[1:]):
+        ln = math.hypot(bx - ax, by - ay)
+        if ln and acc + ln >= dist:
+            t = (dist - acc) / ln
+            return ax + (bx - ax) * t, ay + (by - ay) * t
+        acc += ln
+    return seq[-1]
+
+
+def traffic_lane_maps(node, ins, outs, links):
+    """Liittymän kaistakytkennät: {(tulija, lähtijä): [tulijan kaista → lähtijän kaista tai -1]}, kaistat
+    oikealta (0) vasemmalle. Pääväylän kaistat jatkuvat vasemmasta reunasta kohdistettuina, joten
+    oikealle lisätty kaista (kiihdytys- tai hidastuskaista) alkaa tai päättyy oikealla. Oikealle
+    erkanevat rampit saavat tulijan oikeanpuoleisimmat kaistat ja oikealta liittyvät rampit lähtijän
+    oikeanpuoleisimmat (vasemmalla vastaavasti); tien puoli katsotaan TRAFFIC_SIDE metrin päästä."""
+    maps = {}
+    x0, y0 = node
+
+    def side(ref_dir, pts, from_end):
+        px, py = traffic_point_at(pts, TRAFFIC_SIDE, from_end)
+        return (px - x0) * ref_dir[1] - (py - y0) * ref_dir[0]  # > 0: oikealla
+
+    def direction(pts, from_end):
+        px, py = traffic_point_at(pts, TRAFFIC_SIDE, from_end)
+        dx, dy = (x0 - px, y0 - py) if from_end else (px - x0, py - y0)
+        ln = math.hypot(dx, dy) or 1.0
+        return dx / ln, dy / ln
+
+    def ordered(group, ref_dir, from_end):
+        lat = {k: side(ref_dir, links[k]["pts"], from_end) for k in group}
+        mains = [k for k in group if links[k]["luokka"] == 0] or group
+        main = min(mains, key=lambda k: abs(lat[k]))
+        rights = sorted((k for k in group if k != main and lat[k] > lat[main]), key=lambda k: -lat[k])
+        lefts = sorted((k for k in group if k != main and lat[k] <= lat[main]), key=lambda k: lat[k])
+        return main, rights, lefts
+
+    if len(outs) == 1 and len(ins) > 1:
+        out = outs[0]
+        no = links[out]["kaistat"]
+        main, rights, lefts = ordered(ins, direction(links[out]["pts"], False), True)
+        for k in ins:
+            maps[(k, out)] = [-1] * links[k]["kaistat"]
+        o = 0
+        for k in rights:
+            for j in range(links[k]["kaistat"]):
+                if o + j < no:
+                    maps[(k, out)][j] = o + j
+            o += links[k]["kaistat"]
+        ol = 0
+        for k in lefts:
+            nk = links[k]["kaistat"]
+            for j in range(nk):
+                if no - 1 - (ol + j) >= 0:
+                    maps[(k, out)][nk - 1 - j] = no - 1 - (ol + j)
+            ol += nk
+        nm = links[main]["kaistat"]
+        for t in range(nm):
+            if no - 1 - ol - t < 0:
+                break
+            maps[(main, out)][nm - 1 - t] = no - 1 - ol - t
+        return maps
+    for k in ins:
+        cand = [o for o in outs if links[o]["pari"] != k]  # ei U-käännöstä
+        if not cand:
+            continue
+        ni = links[k]["kaistat"]
+        main, rights, lefts = ordered(cand, direction(links[k]["pts"], True), False)
+        for o in cand:
+            maps[(k, o)] = [-1] * ni
+        i = 0
+        for o in rights:
+            for j in range(links[o]["kaistat"]):
+                if i + j < ni:
+                    maps[(k, o)][i + j] = j
+            i += links[o]["kaistat"]
+        il = 0
+        for o in lefts:
+            no = links[o]["kaistat"]
+            for j in range(no):
+                if ni - 1 - (il + j) >= 0:
+                    maps[(k, o)][ni - 1 - (il + j)] = no - 1 - j
+            il += no
+        # Jos pääsuunnalla on tilaa kaikille tulijan kaistoille, vasemmalle erkaneva ramppi jakaa
+        # kaistan pääsuunnan kanssa (muuten pääsuunnan kaistat siirtyisivät ja yksi jäisi pois).
+        nm = links[main]["kaistat"]
+        shift = 0 if nm >= ni else il
+        for t in range(nm):
+            if ni - 1 - shift - t < 0:
+                break
+            maps[(k, main)][ni - 1 - shift - t] = nm - 1 - t
+    return maps
+
+
+def traffic_network():
+    """Pääväylien ajoradat suunnattuina linkkeinä (OSM): väylät katkaistaan solmuihin, joissa ne
+    yhtyvät toisiin ajoteihin, ja kaksisuuntaisesta tulee linkki kumpaankin suuntaan. Palauttaa
+    (linkit, solmujen paikat, solmut, joihin liittyy muita ajoteitä, liikennevalojen solmut)."""
+    ways, _ = landcover_osm()
+    picked, uses_other = [], collections.Counter()
+    for tags, pts, ids in ways:
+        hw = tags.get("highway", "")
+        if hw in TRAFFIC_MAIN + TRAFFIC_LINK and tags.get("area") != "yes" and len(pts) >= 2 \
+                and all(tags.get(k) not in ("no", "private") for k in ("access", "motor_vehicle", "vehicle")):
+            picked.append((tags, pts, ids))
+        elif hw.replace("_link", "") in VEHICLE_ROADS or hw == "service":
+            for nid in set(ids):
+                uses_other[nid] += 1
+    uses = collections.Counter(nid for _, _, ids in picked for nid in ids)
+    w, s, e, n = ESPOO_LONLAT
+    query = f'[out:json][timeout:120];node["highway"="traffic_signals"]({s},{w},{n},{e});out;'
+    with open(overpass_post(query, os.path.join(CACHE, "liikennevalot_osm.json")), encoding="utf-8") as fh:
+        signals = {el["id"] for el in json.load(fh)["elements"] if el["type"] == "node"}
+    links, where = [], {}
+    for tags, pts, ids in picked:
+        if tags.get("oneway") == "-1":
+            pts, ids = pts[::-1], ids[::-1]
+        cut = [0] + [i for i in range(1, len(ids) - 1) if uses[ids[i]] > 1 or uses_other[ids[i]]] + [len(ids) - 1]
+        hw = tags["highway"]
+        base = hw.replace("_link", "")
+        oneway = road_oneway(tags) or tags.get("oneway") == "-1"
+        lanes = road_lanes(tags)
+        width = TRAFFIC_LINK_LANE if hw.endswith("_link") else LANE_ROADS.get(base, 3.5)
+        try:
+            limit = int(re.match(r"\d+", tags.get("maxspeed", "")).group())
+        except AttributeError:
+            limit = TRAFFIC_SPEED[hw]
+        flags = (1 if tags.get("bridge") not in (None, "no") else 0) | (2 if osm_covered(tags) else 0)
+        name = tags.get("name:fi") or tags.get("name") or None
+        if oneway:
+            dirs = [(1, lanes)]
+        else:
+            fwd = int(tags["lanes:forward"]) if tags.get("lanes:forward", "").isdigit() else max(1, (lanes + 1) // 2)
+            bwd = int(tags["lanes:backward"]) if tags.get("lanes:backward", "").isdigit() else max(1, lanes - fwd)
+            dirs = [(1, fwd), (-1, bwd)]
+        for a, b in zip(cut, cut[1:]):
+            seg_pts, seg_ids = pts[a:b + 1], ids[a:b + 1]
+            for nid, p in zip(seg_ids, seg_pts):
+                where[nid] = p
+            pair = []
+            for sign, nl in dirs:
+                p_, i_ = (seg_pts, seg_ids) if sign > 0 else (seg_pts[::-1], seg_ids[::-1])
+                pair.append(len(links))
+                links.append({
+                    "pts": p_, "ids": i_, "luokka": 1 if hw.endswith("_link") else 0, "kaistat": max(1, nl),
+                    # Oikeanpuoleisimman kaistan keskikohta keskilinjasta oikealle: yksisuuntaisella ajorata on
+                    # keskilinjan kohdalla, kaksisuuntaisella menosuunnan kaistat ovat keskilinjan oikealla puolella.
+                    "o0": (nl - 1) / 2 * width if oneway else (nl - 0.5) * width,
+                    "leveys": width, "rajoitus": limit, "liput": flags, "nimi": name, "pari": None,
+                })
+            if len(pair) == 2:
+                links[pair[0]]["pari"], links[pair[1]]["pari"] = pair[1], pair[0]
+    return links, where, {nid for nid, c in uses_other.items() if c}, signals
+
+
+def traffic_stations(links):
+    """LAM-asemat, jotka ovat pääväylien ajoradoilla: [(asema, tiedot, [(linkki, s) tai None suunnille 1 ja 2])].
+    Suunta 1 on tieosoitteen kasvusuunta, jonka ilmansuunta on aseman bearing. Asema kytketään lähimpään
+    samansuuntaiseen ajorataan (LAM_REACH, LAM_TURN): pääteiden asemat pääväylille ja rampeille numeroitujen
+    teiden (tienumero yli 1000) asemat rampeille, jos sellainen on lähempänä."""
+    raw = json.loads(lam_get("/stations", os.path.join(CACHE, "lam_asemat.json")))
+    grid = collections.defaultdict(list)
+    for k, l in enumerate(links):
+        acc = 0.0
+        for (ax, ay), (bx, by) in zip(l["pts"], l["pts"][1:]):
+            ln = math.hypot(bx - ax, by - ay)
+            for cx in range(int((min(ax, bx) - LAM_REACH) // 50), int((max(ax, bx) + LAM_REACH) // 50) + 1):
+                for cy in range(int((min(ay, by) - LAM_REACH) // 50), int((max(ay, by) + LAM_REACH) // 50) + 1):
+                    grid[(cx, cy)].append((k, ax, ay, bx, by, acc))
+            acc += ln
+    out = []
+    for f in raw["features"]:
+        p = f["properties"]
+        if p.get("collectionStatus") != "GATHERING" or p.get("bearing") is None:
+            continue
+        x, y = stream_xy(*f["geometry"]["coordinates"][:2])
+        cands = grid.get((int(x // 50), int(y // 50)))
+        if not cands:
+            continue
+        info = json.loads(lam_get(f"/stations/{p['id']}", os.path.join(CACHE, "lam_asemat", f"{p['id']}.json")))["properties"]
+        ramp_road = (info.get("roadAddress") or {}).get("roadNumber", 0) > 1000
+        dirs = []
+        for d in (1, 2):
+            h = math.radians(p["bearing"] + (0 if d == 1 else 180))
+            hx, hy = math.sin(h), math.cos(h)
+            best, best_score = None, LAM_REACH + 30
+            for k, ax, ay, bx, by, acc in cands:
+                dx, dy = bx - ax, by - ay
+                ln = math.hypot(dx, dy)
+                if not ln or (dx * hx + dy * hy) / ln < math.cos(math.radians(LAM_TURN)):
+                    continue
+                t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / ln ** 2))
+                dist = math.hypot(ax + dx * t - x, ay + dy * t - y)
+                if dist > LAM_REACH:
+                    continue
+                score = dist + (0 if (links[k]["luokka"] == 1) == ramp_road else 30)
+                if score < best_score:
+                    best, best_score = (k, acc + t * ln), score
+            dirs.append(best)
+        if any(dirs):
+            out.append((p, info, dirs))
+    return out
+
+
+def build_traffic_model():
+    """Pääväylien liikennemallin aineisto (public/data/liikennemalli.json, public/liikennemalli.js).
+
+    tiet: [[luokka (0 pääväylä, 1 ramppi), kaistat, oikeanpuoleisimman kaistan siirto keskilinjasta
+    oikealle (dm), kaistan leveys (dm), nopeusrajoitus (km/h), liput (1 silta, 2 tunneli), nimen indeksi
+    tai -1, alkusolmu, loppusolmu, x0, y0, dx1, dy1, ...]], pisteet paikallisina desimetreinä
+    (transit.js:n koordinaatisto), ensimmäinen suoraan ja muut erotuksina edellisestä.
+    jatkot: tie → [[seuraava tie, [kaista → seuraavan kaista tai -1]], ...] (traffic_lane_maps).
+    solmut: 1, jos solmuun liittyy muita ajoteitä (liikenne voi tulla tai lähteä), muuten 0.
+    valot: [[tie, pysäytysviivan matka tien alusta (dm), solmun tunnus]].
+    asemat: [{id, nimi, suunnat: [{tie, s (dm), kunta, vapaa (km/h), maara: [4 × 96], nopeus: [4 × 24],
+    luokat: [4 × 72]} tai null]}]: tavalliset profiilit päivätyypeittäin (fi_daytype)."""
+    log("liikennemalli (OpenStreetMap, LAM-pisteet)")
+    links, where, junctions, signals = traffic_network()
+    node_index = {}
+    ins, outs = collections.defaultdict(list), collections.defaultdict(list)
+    for k, l in enumerate(links):
+        outs[l["ids"][0]].append(k)
+        ins[l["ids"][-1]].append(k)
+    nexts = [[] for _ in links]
+    for nid in set(ins) | set(outs):
+        maps = traffic_lane_maps(where[nid], ins.get(nid, []), outs.get(nid, []), links)
+        for (a, b), m in sorted(maps.items()):
+            nexts[a].append([b, m])
+    names, tiet = [], []
+    dm = lambda v: round(v * 10)
+    for l in links:
+        keep = sorted(set(simplify_indices(l["pts"], TRAFFIC_TOL)))
+        q = [(dm(l["pts"][i][0]), dm(l["pts"][i][1])) for i in keep]
+        q = [p for j, p in enumerate(q) if j == 0 or p != q[j - 1]]
+        if len(q) < 2:
+            q = [(dm(l["pts"][0][0]), dm(l["pts"][0][1])), (dm(l["pts"][-1][0]), dm(l["pts"][-1][1]))]
+        if l["nimi"] and l["nimi"] not in names:
+            names.append(l["nimi"])
+        a, b = (node_index.setdefault(l["ids"][i], len(node_index)) for i in (0, -1))
+        row = [l["luokka"], l["kaistat"], dm(l["o0"]), dm(l["leveys"]), l["rajoitus"], l["liput"],
+               names.index(l["nimi"]) if l["nimi"] else -1, a, b, *q[0]]
+        for (ax, ay), (bx, by) in zip(q, q[1:]):
+            row += [bx - ax, by - ay]
+        tiet.append(row)
+    solmut = [0] * len(node_index)
+    for nid, i in node_index.items():
+        solmut[i] = 1 if nid in junctions or not ins.get(nid) or not outs.get(nid) else 0
+    valot = []
+    for k, l in enumerate(links):
+        acc = 0.0
+        for j, ((ax, ay), (bx, by)) in enumerate(zip(l["pts"], l["pts"][1:])):
+            acc += math.hypot(bx - ax, by - ay)
+            if l["ids"][j + 1] in signals and acc > TRAFFIC_STOP + 1:
+                valot.append([k, dm(acc - TRAFFIC_STOP), l["ids"][j + 1]])
+    today = datetime.date.today()
+    days = [d for d in (today - datetime.timedelta(days=i) for i in range(1, LAM_DAYS + 8)) if not fi_holiday(d)][:LAM_DAYS]
+    stations = traffic_stations(links)
+    log(f"  {len(links)} ajorataa, {len(valot)} liikennevaloa, {len(stations)} LAM-asemaa; historia {days[-1]}–{days[0]}")
+    with cf.ThreadPoolExecutor(LAM_WORKERS) as pool:
+        jobs = [pool.submit(lam_day, p["tmsNumber"], d) for p, _, _ in stations for d in days]
+        for k, job in enumerate(cf.as_completed(jobs)):
+            job.result()
+            if (k + 1) % 100 == 0:
+                log(f"  LAM-historiaa {k + 1}/{len(jobs)} päivää")
+    asemat = []
+    for p, info, dirs in stations:
+        prof = lam_profiles(p["tmsNumber"], days)
+        suunnat = []
+        for d, at in enumerate(dirs):
+            if not at or not prof or not prof[d]:
+                suunnat.append(None)
+                continue
+            suunnat.append({"tie": at[0], "s": dm(at[1]), "kunta": info.get(f"direction{d + 1}Municipality"),
+                            "vapaa": info.get(f"freeFlowSpeed{d + 1}"), **prof[d]})
+        if any(suunnat):
+            asemat.append({"id": p["id"], "nimi": lam_name(p, info), "suunnat": suunnat})
+    path = os.path.join(PUBLIC_DATA, "liikennemalli.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"lahde": "© OpenStreetMap-tekijät (ODbL), Fintraffic / digitraffic.fi (CC BY 4.0)",
+                   "paivat": [str(days[-1]), str(days[0])], "tiet": tiet, "jatkot": nexts, "solmut": solmut,
+                   "nimet": names, "valot": valot, "asemat": asemat}, fh, ensure_ascii=False, separators=(",", ":"))
+    log(f"  → liikennemalli.json: {len(tiet)} ajorataa, {len(asemat)} asemaa, {os.path.getsize(path) / 1e3:.0f} kt")
 
 
 # Pelillinen maasto (kokeilu): HSY:n maanpeiteaineiston luokat rasteriruutuina koko Espoosta.
@@ -5053,6 +5525,8 @@ def main():
         build_rails()
     if want("ajotiet"):
         build_bus_roads()
+    if want("liikennemalli"):
+        build_traffic_model()
     if want("purot"):
         build_streams()
     if want("rakennukset"):

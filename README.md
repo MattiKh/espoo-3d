@@ -11,7 +11,9 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
 
 ## Paneeli
 
-- Liikenne näkyy aina; paneelissa näkyy ajoneuvojen ja lentokoneiden määrä lajeittain.
+- Liikenne näkyy aina; paneelissa näkyy ajoneuvojen ja lentokoneiden määrä lajeittain. Saman
+  kohdan valinta Autot pääväylillä (mallinnettu) näyttää lähikuvassa LAM-mittauksista mallinnetut
+  autot moottori- ja kehäteillä (ks. Autoliikenne pääväylillä).
 - Aineistoja on viisitoista: kaupunginosien nimet, asemakaavan käyttötarkoitukset, vireillä
   olevat kaavat, ajantasa-asemakaava, maankäyttökartta, purot ja joet, asukkaat 250 m ruuduissa
   (3D), autoliikenne, tie- ja raideliikenteen melu, kiinteistörajat, kantakartan maastotiedot,
@@ -92,7 +94,10 @@ python3 scripts/build_data.py
 Skripti lataa aineistot Espoon, HSY:n ja Tilastokeskuksen rajapinnoista kansioon `cache/`,
 muuntaa ne GeoJSONiksi (`data/`) ja tekee niistä vektoritiilet
 (`public/tiles/`). Siltojen tiedot tallentuvat tiedostoon `public/data/sillat.json` ja
-raiteet tiedostoon `public/data/raiteet.json`, bussien ajotiet tiedostoon `public/data/ajotiet.json`
+raiteet tiedostoon `public/data/raiteet.json`, bussien ajotiet tiedostoon `public/data/ajotiet.json`,
+pääväylien liikennemalli tiedostoon `public/data/liikennemalli.json` (`python3 scripts/build_data.py
+liikennemalli`; ensimmäinen ajo hakee LAM-pisteiden kolmen viikon raakadatan, noin 670 asemapäivää ja
+2–3 Gt, noin 15 min; välimuistiin jää vain koottu data)
 ja sähköautojen latauspaikat pysäköintiruutuineen
 tiedostoon `public/data/lataus.json`. Rakennusten kaltevat katot tallentuvat kansioon
 `public/tiles/katot` (`python3 scripts/build_data.py katot`; ensimmäinen ajo lataa koko
@@ -159,6 +164,8 @@ palvelimen ei tarvitse lähettää `Content-Encoding`-otsaketta.
 | Sähköautojen latauspaikat ja latauspisteiden tila | Fintraffic / Digitraffic AFIR (REST, CC BY 4.0) |
 | Tieliikenteen kelikamerat (sijainnit ja kuvat) | Fintraffic / Digitraffic weathercam (REST, CC BY 4.0) |
 | Autojen määrät ja nopeudet LAM-pisteissä | Fintraffic / Digitraffic TMS (REST ja MQTT, CC BY 4.0) |
+| Pääväylien liikennemallin tavalliset vuorokausiprofiilit (LAM-pisteiden ajoneuvokohtainen raakadata) | Fintraffic / Digitraffic TMS raw history (CC BY 4.0) |
+| Pääväylien kaistat, nopeusrajoitukset ja liikennevalot (liikennemalli) | © OpenStreetMap-tekijät (ODbL), Overpass API |
 | Pyöräilijöiden ja jalankulkijoiden määrät laskureissa | Espoo WFS `GIS:EcoCounter` |
 | Kyytinäkymän pienkartan taustakartta | OpenFreeMap (Positron), © OpenMapTiles, © OpenStreetMap-tekijät (ODbL) |
 | Latausasemien sijainnit, pysäköintialueet, -ruudut ja tiet latauspaikkojen ympärillä | © OpenStreetMap-tekijät (ODbL), Overpass API |
@@ -541,6 +548,79 @@ zoomaustasolta 10 alkaen ja tasolta 13 lähempää merkin alla määrän.
   ovat eilinen päivä, kuluva kuukausi, kuluva vuosi ja edellinen vuosi. Jalankulkijat lasketaan vain
   osassa laskureista. Kuormittunut WFS vastaa joskus tyhjällä kokoelmalla, joten tyhjä vastaus
   haetaan kerran uudelleen.
+
+LAM-pisteiden mittaukset tulevat yhteisestä syötteestä (`public/lam.js`), jota käyttävät sekä
+laskurit että pääväylien liikennemalli: yksi MQTT-yhteys tilaa niiden pisteiden anturit, joita
+jompikumpi kulloinkin tarvitsee, ja suljetaan, kun kumpikaan ei tarvitse.
+
+## Autoliikenne pääväylillä (mallinnettu)
+
+Lähikuvassa (zoomaustaso 15 ja lähempää) moottori- ja kehäteillä ajaa rampeineen mallinnettuja autoja
+kartan keskipisteen ympärillä 1 km:n säteellä, kuten metsissä on 3D-puita (`public/liikennemalli.js`;
+pois paneelista Liikenne nyt → Autot pääväylillä tai osoitteella `?autot=0`). Määrät ja nopeudet
+perustuvat Fintrafficin LAM-pisteiden mittauksiin, mutta yksittäiset autot eivät ole todellisia.
+Autoa klikkaamalla näkee ajoradan mallinnetun määrän, tavallisen määrän samaan aikaan, keskinopeuden
+ja lähimmän mittauksen; paneelissa näkyy autojen määrä ja kuinka paljon liikennettä on nyt
+tavalliseen verrattuna.
+
+- **Tieverkko** (`python3 scripts/build_data.py liikennemalli` → `public/data/liikennemalli.json`):
+  OpenStreetMapin moottori- ja kantatiet (`motorway`, `trunk`: Länsiväylä, Turunväylä, Kehät I–III)
+  ja niiden rampit Espoossa suunnattuina ajoratoina (1 402) kaistamäärineen, kaistan leveyksineen,
+  nopeusrajoituksineen ja siltoineen. Väylät katkaistaan solmuihin, joissa ne yhtyvät muihin
+  ajoteihin. Liittymissä kaistat kytketään säännöillä: pääväylän kaistat jatkuvat vasemmasta
+  reunasta kohdistettuina, joten oikealle lisätty kiihdytys- tai hidastuskaista alkaa ja päättyy
+  oikealla; oikealle erkaneva ramppi saa tulijan oikeanpuoleisimmat kaistat ja oikealta liittyvä
+  ramppi lähtijän oikeanpuoleisimmat (tien puoli katsotaan 25 metrin päästä solmusta). OSM:ssä
+  kiihdytyskaista on yleensä mukana kaistamäärässä (2 + 1 → 3), joten liittyvä kaista päättyy
+  myöhemmin ja autot vaihtavat siltä kaistaa. Liikennevalot (42) ovat OSM:n
+  `highway=traffic_signals`-solmuista.
+- **LAM-pisteet ja tavallinen liikenne:** pääväylien LAM-asemat (32, joista 31:llä on historiaa)
+  kytketään lähimpään samansuuntaiseen ajorataan (enintään 40 m, suuntaero enintään 45°). Suunta 1
+  on tieosoitteen kasvusuunta, jonka ilmansuunta on aseman `bearing`; rampeille numeroitujen teiden
+  (tienumero yli 1000) asemat kytketään rampeille. Turunväylän asemien suomenkielinen nimi on
+  rajapinnassa tunnus (esim. "Ramppi 21102"), joten nimi johdetaan aseman tunnisteesta
+  (`vt1_Espoo_Stensgård` → Tie 1 Espoo Stensgård). Tavallinen liikenne lasketaan kolmen viikon ajoneuvokohtaisesta
+  raakadatasta (`/api/tms/v1/history/raw/lamraw_{asema}_{vv}_{päivä}.csv`, noin 4 Mt asemapäivä;
+  koottuna välimuistiin `cache/lam_historia`): päivätyypeittäin (ma–to, pe, la, su ja pyhät) vartin
+  määrät päivien mediaanina, tuntien keskinopeus sekä paketti-, kuorma- ja rekka-autojen osuudet
+  tunneittain (luokka 1 pituuden mukaan, luokat 2 ja 4–5). Raakadatan kellonajat ovat Suomen aikaa.
+  Puuttuva asemapäivä (historia vastaa 403) ohitetaan.
+- **Ohjaava malli:** puolen minuutin välein (ja pian uusien mittausten jälkeen) jokaisen pisteen
+  mittausta verrataan saman päivätyypin ja kellonajan tavalliseen määrään. Liikenne jaetaan koko
+  verkolle sovituksella, jossa (1) ajoradan määrä pysyy lähellä tavallista kerrottuna lähimpien
+  samaan suuntaan mittaavien pisteiden poikkeamalla (enintään 6 km, painona etäisyys ja suuntien
+  yhtenevyys), (2) mitatun ajoradan määrä vastaa mittausta ja (3) jokaiseen liittymään tulee yhtä
+  paljon autoja kuin siitä lähtee. Siten tavallista vilkkaampi piste nostaa ympäristönsä
+  liikennettä samaan suuntaan, ja peräkkäisten pisteiden ero jakautuu niiden välisille rampeille
+  poistumana tai lisäyksenä. Tavalliset määrät koko verkolle lasketaan samalla sovituksella pisteiden
+  tavallisista määristä vartin välein. Sovitus on painotettu pienimmän neliösumman tehtävä, jonka
+  liittymäehdot ratkaistaan liittogradienttimenetelmällä (noin 1 400 ajorataa, muutama millisekunti).
+  Ennakko painotetaan kerran haarautumatonta ketjua kohden, koska OSM pilkkoo tien moneen osaan
+  (esim. siltojen kohdalta) ja muuten ennakko painaisi mittausta enemmän. Mittaamattoman ajoradan
+  määrä rajataan sen kapasiteettiin (kaistaa kohden 2 100 ajon./h pääväylällä ja 1 900 rampilla);
+  mittaus painaa rajaa enemmän. Katuverkkoon liittyvissä solmuissa (rampin pää, tasoliittymä) osa
+  autoista poistuu ja osa tulee kaduilta liittymään tulevien ja siitä lähtevien määrien erotuksen
+  mukaan.
+  Ajoradan keskinopeus on vapaan liikenteen nopeus (rajoitus + 3 %) kerrottuna lähimpien pisteiden
+  mitatulla nopeudella suhteessa pisteen vapaan liikenteen nopeuteen.
+- **Simulointi** (0,1 s:n askelin): autot ajavat kaistoja pitkin älykkään kuljettajan mallilla
+  (IDM: henkilöauto, pakettiauto, kuorma-auto ja rekka omine kiihtyvyyksineen ja aikaväleineen,
+  kuorma-autot enintään 83 km/h). Liittymässä reitti valitaan lähtevien ajoratojen määrien
+  suhteessa 1,5 km eteenpäin, ja kaistaa vaihdetaan reitin ja päättyvän kaistan mukaan (sitä
+  pienemmällä välillä, mitä lähempänä kaistan loppu on; vaihtaja hidastaa hieman löytääkseen raon,
+  ja ensimmäinen kokonaan takana tuleva jättää tilaa), ohittaakseen ja palatakseen oikealle. Jos
+  liittymää varten ei ehdi vaihtaa kaistaa, ajetaan ohi. Samalle kaistalle eri ajoradoilta
+  liittyvät vuorottelevat 120 m:n matkalla (vetoketju), eikä autoja päästetä liittymän tai
+  tulokaistan alun yli toisen päälle. Rampeilla
+  kaarteet hidastavat (sivukiihtyvyys enintään 2,2 m/s²), ja liikennevaloissa on yleinen 90 s:n
+  vaihe (vihreä 55 %). Autoja tulee alueelle sen reunan ajoradoilta niiden mallinnetun määrän
+  mukaan, ja alueelle tuleva ajorata täytetään valmiiksi (tiheys = määrä / nopeus). Simuloitava
+  alue on 1,5 km keskipisteestä ja valitaan uudelleen, kun keskipiste siirtyy 250 m.
+- **Piirto:** autot ovat yksinkertaisia malleja (henkilö- ja pakettiautot värikkäinä, kuorma-autot
+  ja rekat ohjaamon ja perävaunun väreissä; rekan perävaunu kääntyy erikseen) joukkoliikenteen
+  3D-tasolla. Korkeus haetaan ajoradan varrelta 10 metrin välein: sillalla kannesta, muualla
+  maastosta myös nostetun kannen alla (`bridges.js`). Tunnelissa autot eivät näy. OSM:n rampit
+  alkavat pääväylän keskilinjalta, joten auton sivusuuntainen paikka tasoitetaan ajoradan vaihtuessa.
 
 ## Lentokoneet
 
@@ -1051,4 +1131,6 @@ python3 scripts/maastokorjaus.py
 - `public/landmarks.js`: maamerkkien 3D-mallit (Haukilahden vesitorni)
 - `public/kelikamerat.js`: tieliikenteen kelikamerat (Digitraffic): kameramerkit, kuvat ja suurennos
 - `public/liikennelaskurit.js`: liikennelaskurit: autojen LAM-pisteet (Digitraffic, MQTT) ja Espoon pyöräily- ja jalankulkulaskurit
+- `public/lam.js`: LAM-pisteiden mittaukset yhteisenä syötteenä (yksi MQTT-yhteys liikennelaskureille ja liikennemallille)
+- `public/liikennemalli.js`: mallinnettu autoliikenne pääväylillä: LAM-ohjattu liikennemäärien sovitus, autojen simulointi kaistoittain ja piirto lähikuvassa
 - `public/sadetutka.js`: sadetutka pyöreäreunaisina alueina 90 m maanpinnan yläpuolella (three.js): oma väriskaala, pisarat ja voimakkuuden lukemat
