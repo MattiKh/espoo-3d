@@ -46,6 +46,10 @@ const ELEV_SMOOTH_MS = 250; // korkeuden muutosten pehmennys
 // Jatkuvan piirron tahti: noin 30 kertaa sekunnissa riittää tasaiseen liikkeeseen ja puolittaa
 // näytönohjaimen kuorman. Karttaa liikutettaessa MapLibre piirtää silti täydellä nopeudella.
 const FRAME_INTERVAL = 28; // ms (ajastin ja näytön virkistys venyttävät välin noin 33 ms:iin)
+// Hitailla koneilla (laatu.js) tahti harvennetaan noin 20 ja 10 kertaan sekunnissa (väliin tulee
+// vielä odotus näytön seuraavaan virkistykseen).
+const SLOW_INTERVALS = [45, 90];
+let frameIntervals = [FRAME_INTERVAL, 50]; // ms: lähellä (zoom 11–) ja kaukana
 
 export const TRANSIT_GROUPS = [
   ["bussit", "Bussit", "#007ac9"],
@@ -2495,7 +2499,7 @@ export async function createTransit(map, { boundaryUrl, railsUrl, roadsUrl, plan
       // Ajoneuvot liikkuvat koko ajan, joten kartta piirretään jatkuvasti (FRAME_INTERVAL). Kaukaa
       // katsottaessa liike on ruudulla hidasta, joten silloin riittää harvempi tahti.
       if (!ride.active && !Object.values(groupOn).some(Boolean) && !extrasAnimating()) return;
-      const interval = map.getZoom() >= 11 ? FRAME_INTERVAL : 50;
+      const interval = frameIntervals[map.getZoom() >= 11 ? 0 : 1];
       repaintTimer ??= setTimeout(() => { repaintTimer = null; nextFrame(); },
         Math.max(0, interval - (performance.now() - lastRender)));
     },
@@ -2555,6 +2559,8 @@ export async function createTransit(map, { boundaryUrl, railsUrl, roadsUrl, plan
       map.triggerRepaint();
     },
     onStats(fn) { listeners.push(fn); fn(stats()); },
+    // Harvempi animaation tahti hitaille koneille (laatu.js).
+    setSlowAnimation(on) { frameIntervals = on ? SLOW_INTERVALS : [FRAME_INTERVAL, 50]; },
     // Pois kyydistä heti, esimerkiksi ennen kuin kartta lennätetään toiseen paikkaan.
     // Palauttaa true, jos klikkaus osui ajoneuvoon, koneeseen tai alukseen (ja tiedot avattiin
     // tai kulkuneuvon kyytiin hypättiin). Kyydissä toisen julkisen kulkuneuvon klikkaus vaihtaa sen

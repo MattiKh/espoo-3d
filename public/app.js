@@ -5,6 +5,7 @@ import {
 } from "./layers.js";
 import { liftedTileUrl } from "./bridges.js";
 import { createLocate } from "./sijainti.js";
+import { createQuality } from "./laatu.js";
 
 const ATTR_ESPOO = '© <a href="https://kartat.espoo.fi" target="_blank" rel="noopener">Espoon kaupunki</a>';
 const ATTR_HSY = '© <a href="https://www.hsy.fi/avoindata" target="_blank" rel="noopener">HSY</a>';
@@ -299,6 +300,10 @@ function buildStyle() {
 
 // ------------------------------------------------------------ kartta
 
+// Hitailla koneilla kartta kevennetään automaattisesti (laatu.js).
+const quality = createQuality();
+let slowAnimation = false;
+
 const map = new maplibregl.Map({
   container: "map",
   style: buildStyle(),
@@ -315,12 +320,14 @@ const map = new maplibregl.Map({
       + '<a href="https://www.digitraffic.fi" target="_blank" rel="noopener">Fintraffic / digitraffic.fi</a> (CC BY 4.0)'
       + ' · Raiteet ja pysäköintialueet © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
   },
-  antialias: true, // 3D-ajoneuvojen reunat
+  antialias: quality.antialias, // 3D-ajoneuvojen reunat (alimmalla laatutasolla pois)
+  pixelRatio: quality.pixelRatio,
   // Nimet ilman häivytystä: koska ajoneuvojen vuoksi karttaa piirretään jatkuvasti, nimien
   // sijoittelu tehdään uudelleen ja häivytys pitäisi kartan piirtymässä täydellä nopeudella.
   fadeDuration: 0,
 });
 window.espooMap = map; // selaimen konsolia varten
+window.espooQuality = quality;
 map.on("terrain", () => map.terrain && fixTerrainLookup(map.terrain));
 
 // MapLibre (4.7) jättää epäonnistuneen tiilen tyhjäksi niin pitkäksi aikaa kuin se on näkyvissä.
@@ -342,6 +349,10 @@ map.addControl(createLocate(map), "top-right"); // Seuraa sijaintiani (sijainti.
 map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
 
 map.on("load", () => {
+  quality.attach(map, ({ slowAnim }) => {
+    slowAnimation = slowAnim;
+    transit?.setSlowAnimation(slowAnim);
+  });
   updateDetail();
   initTransit();
   initStreams();
@@ -538,6 +549,7 @@ async function initTransit() {
       chargingUrl: "data/lataus.json",
     });
     window.espooTransit = transit;
+    transit.setSlowAnimation(slowAnimation);
     landmarkModels = await import("./landmarks.js"); // sama moduuli, jonka transit.js on jo ladannut
     refreshLandmarks();
     // Liikenne näkyy aina; paneelissa vain ajoneuvojen määrät.

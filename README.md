@@ -294,6 +294,31 @@ yritetään verkkovirheessä ja palvelimen virheessä uudelleen 1, 2, 4 ja 8 s:n
 `fetchTile`), ja yhä epäonnistuneet tiilet haetaan uudelleen, kun verkko palaa, sivu tulee
 näkyviin ja puolen minuutin välein (`reloadErroredTiles`).
 
+### Automaattinen laatutaso
+
+Hitailla koneilla (vähätehoiset kannettavat, puhelimet) kartta kevennetään itsestään
+(`public/laatu.js`). Sivu mittaa 2 sekunnin jaksoina 10 sekunnin välein, kuinka tiheään selain
+ehtii piirtää ruutuja. Jos ruutujen välin mediaani on kahdella peräkkäisellä jaksolla yli 30 ms
+(alle noin 33 ruutua sekunnissa), laatu laskee yhden tason:
+
+| Taso | Kuvan tarkkuus | Muuta |
+|---|---|---|
+| 0 | näytön oma (esim. 2× tai 3×) | |
+| 1 | enintään 2× | vaikuttaa vain puhelimiin ja muihin yli 2× näyttöihin |
+| 2 | enintään 1,5× | |
+| 3 | 1× | ajoneuvot ja pisarat noin 20 ruutua sekunnissa (kaukaa 10); reunojen pehmennys pois seuraavalla käynnillä |
+
+Tasot, jotka eivät näytöllä muuta mitään (esim. tarkkuuden raja 2× tavallisella näytöllä),
+ohitetaan. Taso ei nouse saman käynnin aikana. Saavutettu taso muistetaan selaimessa
+(`localStorage`), ja seuraava käynti alkaa yhtä tasoa ylempää, jottei tilapäinen kuorma jää
+pysyväksi. Mittausta ei käytetä, kun sivu on taustalla tai ikkuna peitossa (selain harventaa
+silloin ruutuja itse). Tason vaihto näkyy selaimen konsolissa, ja nykyisen tason näkee komennolla
+`espooQuality.level`. Osoitteen kysely `?laatu=0`…`?laatu=3` lukitsee tason testausta varten,
+esimerkiksi `http://localhost:8766/?laatu=3`.
+
+Vertailukohta (M2 Pro, 2× tarkkuus): ruutu vie noin 5 ms suoritinta ja 5 ms näytönohjainta,
+josta 3D-maasto on suurin osa ja sadetutka noin 1 ms. Tällainen kone pysyy tasolla 0.
+
 ## Joukkoliikenne reaaliajassa
 
 Selain tilaa sijainnit suoraan HSL:n ja Digitrafficin MQTT-palveluista (`public/transit.js`),
@@ -986,6 +1011,7 @@ python3 scripts/maastokorjaus.py
 - `scripts/build_data.py`: aineistojen lataus ja muunnos
 - `public/layers.js`: tasojen, värien ja selitteiden määrittelyt
 - `public/app.js`: kartta ja käyttöliittymä (MapLibre GL JS)
+- `public/laatu.js`: automaattinen laatutaso hitaille koneille (kuvan tarkkuus ja animaation tahti)
 - `public/transit.js`: reaaliaikaiset ajoneuvot, lentokoneet ja latauksessa olevat sähköautot, liikkeen tasoitus ja 3D-mallit (three.js)
 - `public/ride.js`: kyytinäkymä: kulkuneuvon seuranta yläpuolelta menosuunta ylöspäin, zoomaus, kallistus ja kyytipalkki
 - `public/sijainti.js`: Seuraa sijaintiani -painike: oma sijainti, tarkkuusympyrä, kompassin tai menosuunnan mukaan kääntyvä kartta
