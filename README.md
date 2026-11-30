@@ -21,8 +21,8 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
   Määrittelyt ovat tiedostossa `public/layers.js` (`LAYERS`).
 - Kaupunginosan nimi on alueen rakennusten keskellä, koska kaupunginosien rajat ulottuvat
   usein merelle (`kaupunginosat_nimet.geojson`, `build_data.py kaupunginosat`).
-- Espoon ja Kauniaisen rajat näkyvät aina mustana paksuna katkoviivana, myös merellä kulkevat
-  rajat. Kauniainen on oma kaupunkinsa Espoon sisällä, ja sen alue on hieman tummennettu
+- Espoon ja Kauniaisen rajat näkyvät aina mustana katkoviivana valkoisella reunuksella, myös
+  merellä kulkevat rajat. Kauniainen on oma kaupunkinsa Espoon sisällä, ja sen alue on hieman tummennettu
   (`kuntarajat.geojson`, `build_data.py kuntarajat`). Rajat ovat HSY:n seutukartasta, koska
   Tilastokeskuksen 1:1 000 000 -raja on karkea; Kauniaisesta ei ole 3D-rakennuksia, koska ne
   tulevat Espoon aineistoista.

@@ -228,13 +228,20 @@ function buildStyle() {
   overlay.sort((a, b) => order[a.type] - order[b.type]);
   layers.push(...overlay.filter((l) => order[l.type] < 4));
   // Kuntarajat aina näkyvissä 3D-rakennusten alla: Kauniaisen läpikuultava tummennus ja Espoon ja
-  // Kauniaisen rajat mustana paksuna katkoviivana.
+  // Kauniaisen rajat mustana katkoviivana valkoisella reunuksella. Reunus on oma, CASING kertaa
+  // leveämpi katkoviivansa, jonka viivat ulottuvat EDGE verran mustien viivojen kummallekin puolelle
+  // (pituudet ovat viivan leveyksinä; pariton määrä yhdistää viimeisen ja ensimmäisen viivan).
+  const CASING = 1.7, EDGE = (CASING - 1) / 2, DASH = [3, 2];
+  const borderWidth = (k) => ["interpolate", ["linear"], ["zoom"], 9, 1.8 * k, 16, 3.8 * k];
   sources.kuntarajat = { type: "geojson", data: KUNTARAJAT, attribution: ATTR_HSY };
   layers.push(
     { id: "kauniainen-tausta", type: "fill", source: "kuntarajat", filter: ["==", ["get", "nimi"], "Kauniainen"],
       paint: { "fill-color": "#0b1a2a", "fill-opacity": 0.2 } },
+    { id: "kuntarajat-reunus", type: "line", source: "kuntarajat", filter: ["has", "raja"], layout: { "line-join": "round" },
+      paint: { "line-color": "#ffffff", "line-width": borderWidth(CASING),
+        "line-dasharray": [DASH[0] + EDGE, DASH[1] - 2 * EDGE, EDGE].map((v) => v / CASING) } },
     { id: "kuntarajat", type: "line", source: "kuntarajat", filter: ["has", "raja"], layout: { "line-join": "round" },
-      paint: { "line-color": "#000000", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 2.5, 16, 6], "line-dasharray": [3, 2] } },
+      paint: { "line-color": "#000000", "line-width": borderWidth(1), "line-dasharray": DASH } },
   );
   layers.push({
     id: "rakennukset", type: "fill-extrusion", source: "rakennukset", "source-layer": "rakennukset", minzoom: 11,
