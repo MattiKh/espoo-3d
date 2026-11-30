@@ -145,6 +145,7 @@ palvelimen ei tarvitse lähettää `Content-Encoding`-otsaketta.
 | Tieliikenteen kelikamerat (sijainnit ja kuvat) | Fintraffic / Digitraffic weathercam (REST, CC BY 4.0) |
 | Autojen määrät ja nopeudet LAM-pisteissä | Fintraffic / Digitraffic TMS (REST ja MQTT, CC BY 4.0) |
 | Pyöräilijöiden ja jalankulkijoiden määrät laskureissa | Espoo WFS `GIS:EcoCounter` |
+| Kyytinäkymän pienkartan taustakartta | OpenFreeMap (Positron), © OpenMapTiles, © OpenStreetMap-tekijät (ODbL) |
 | Latausasemien sijainnit, pysäköintialueet, -ruudut ja tiet latauspaikkojen ympärillä | © OpenStreetMap-tekijät (ODbL), Overpass API |
 
 Espoon rajapinnoissa on myös tunnuksia vaativia aineistoja, joita ei käytetä:
@@ -410,6 +411,12 @@ navigointinapit ovat seurannan ajan piilossa; paneeli on yhtä läpikuultava (`-
   kulkuneuvo ei heilu näkymässä. Kulkusuunnan muutokset pehmennetään, jotta sijaintien kohina ei
   käännä karttaa. Leveällä näytöllä avoin paneeli otetaan huomioon, ja kulkuneuvo pidetään
   näkyvän osan keskellä.
+- Leveällä näytöllä (vähintään 701 × 520 px) oikeassa alakulmassa on seurannan ajan pienkartta
+  (`public/pienkartta.js`). Se näyttää suoraan ylhäältä, pohjoinen ylöspäin, kauempaa (zoom 12,
+  noin 2,5 km leveydeltä), missä mennään. Kulkuneuvo on keskellä sen värisenä nuolena menosuunnan
+  mukaan, ja kuljettu matka kyydin alusta näkyy viivana. Pienkartan zoomausta voi muuttaa hiiren
+  rullalla (tasot 9–15). Taustakartta on OpenFreeMapin Positron (OpenStreetMap). Pienkartta
+  luodaan vasta ensimmäisessä kyydissä, ja sen näkymää siirretään enintään 10 kertaa sekunnissa.
 - Zoomataan hiiren rullalla, kahden sormen nipistyksellä tai +/− -näppäimillä (14,5–19), ja
   kameraa kallistetaan vetämällä hiirellä (napin pohjassa) ylös tai alas: ylös vetäminen
   kallistaa kohti horisonttia kuten kartan omassa kallistuksessa (0,5° pikseliltä, 0–80°).
@@ -1014,6 +1021,7 @@ python3 scripts/maastokorjaus.py
 - `public/laatu.js`: automaattinen laatutaso hitaille koneille (kuvan tarkkuus ja animaation tahti)
 - `public/transit.js`: reaaliaikaiset ajoneuvot, lentokoneet ja latauksessa olevat sähköautot, liikkeen tasoitus ja 3D-mallit (three.js)
 - `public/ride.js`: kyytinäkymä: kulkuneuvon seuranta yläpuolelta menosuunta ylöspäin, zoomaus, kallistus ja kyytipalkki
+- `public/pienkartta.js`: kyytinäkymän pienkartta oikeassa alakulmassa (OpenFreeMap): kulkuneuvon sijainti ja kuljettu matka
 - `public/sijainti.js`: Seuraa sijaintiani -painike: oma sijainti, tarkkuusympyrä, kompassin tai menosuunnan mukaan kääntyvä kartta
 - `public/metrotunnel.js`: metrotunnelien ja asemien sisäpuoli (käytössä vain kameran ollessa maan alla)
 - `public/pelimaasto.js` ja `public/pelimaasto_worker.js`: maaston pinta (pelillinen maasto): maanpeiteluokat tekstuureina, viivat, 3D-sillat ruuduittain ja 3D-puut

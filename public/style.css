@@ -278,6 +278,28 @@ footer { padding-top: 12px; font-size: 11.5px; color: var(--muted); }
 #map.riding .maplibregl-canvas-container { touch-action: none; }
 #map.ride-drag .maplibregl-canvas-container { cursor: ns-resize; }
 
+/* Pienkartta kyytinäkymässä (pienkartta.js): oikeassa alakulmassa mittakaavan yläpuolella,
+   vain leveällä näytöllä. Kulkuneuvon nuoli on sen värinen (--vehicle). */
+.minimap {
+  width: 260px;
+  height: 190px;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: var(--shadow-glass);
+  border: 2px solid var(--bg);
+  background: #f2f3f0;
+}
+.minimap[hidden] { display: none; }
+.minimap > div { width: 100%; height: 100%; }
+.minimap .maplibregl-ctrl-attrib { font-size: 9.5px; }
+.minimap-vehicle { pointer-events: none; }
+.minimap-vehicle svg { display: block; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35)); }
+.minimap-vehicle circle { fill: var(--vehicle, #007ac9); stroke: #fff; stroke-width: 2; }
+.minimap-vehicle path { fill: #fff; }
+@media (max-width: 700px), (max-height: 519px) {
+  .minimap { display: none; }
+}
+
 /* Oma sijainti (sijainti.js): painike kartan painikkeiden alla ja merkki maan pinnassa */
 .locate-button svg { display: block; margin: auto; fill: none; stroke: #333; }
 .locate-button.haku svg { stroke: var(--accent); animation: pulse 0.8s infinite alternate; }

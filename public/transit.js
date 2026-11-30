@@ -2448,7 +2448,8 @@ function board(v) {
   if (!p) return;
   popup.remove();
   riding = v;
-  ride.start(p, rideInfo(v));
+  const group = v.isShip ? "laivat" : KINDS[v.kind].group;
+  ride.start(p, rideInfo(v), TRANSIT_GROUPS.find(([id]) => id === group)?.[2]);
 }
 
 // Seurannassa ajoneuvot siirretään ja näkymä asetetaan ennen ruudun piirtoa, jotta seurattava

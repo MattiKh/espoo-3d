@@ -5,7 +5,9 @@
 // Kartan oma raahaus ja kierto ovat seurannan ajan pois päältä; zoomausta (rulla, nipistys, +/−)
 // ja kallistusta (hiirellä vetäminen ylös tai alas) ohjataan täällä, sillä MapLibren omat eleet
 // pysähtyisivät, kun näkymä asetetaan joka ruudussa.
-// Poistuttaessa palataan näkymään, josta kyytiin hypättiin.
+// Poistuttaessa palataan näkymään, josta kyytiin hypättiin. Leveällä näytöllä oikeassa alakulmassa
+// on seurannan ajan pienkartta (pienkartta.js).
+import { createMinimap } from "./pienkartta.js";
 
 const D2R = Math.PI / 180;
 const HANDLERS = ["dragPan", "dragRotate", "scrollZoom", "boxZoom", "doubleClickZoom", "keyboard", "touchZoomRotate", "touchPitch"];
@@ -63,6 +65,8 @@ export function createRide(map, { onEnd }) {
   bar.setAttribute("aria-live", "polite");
   bar.append(info, exitButton, hint);
   container.append(bar);
+  const minimap = createMinimap(map);
+  map.addControl(minimap, "bottom-right");
 
   function showBar(note) {
     clearTimeout(noteTimer);
@@ -138,7 +142,7 @@ export function createRide(map, { onEnd }) {
     if (!p && !leaving) leave(endView(), "Vuoro päättyi, joten seuranta päättyi.");
     let target;
     if (leaving) target = leaving.view;
-    else { pose = p; target = followView(p, dt, now); }
+    else { pose = p; target = followView(p, dt, now); minimap.update(p); }
     let v = target;
     if (anim) {
       const t = (now - anim.t0) / anim.ms;
@@ -157,6 +161,7 @@ export function createRide(map, { onEnd }) {
   function leave(v, note = null) {
     if (!saved || leaving) return;
     leaving = { view: v, note };
+    minimap.stop();
     anim = { from: view ?? currentView(), t0: performance.now(), ms: duration(EXIT_MS) };
     exitButton.disabled = true;
   }
@@ -165,6 +170,7 @@ export function createRide(map, { onEnd }) {
   function restore(v, note = null) {
     const s = saved;
     saved = leaving = anim = smooth = pose = view = null;
+    minimap.stop();
     pinch = drag = null;
     container.classList.remove("ride-drag");
     if (updateHash) map.on("moveend", updateHash);
@@ -247,7 +253,8 @@ export function createRide(map, { onEnd }) {
     update,
     setInfo(node) { if (saved && !leaving) info.replaceChildren(node); },
     // Seuraamaan (tai seurannassa toiseen kulkuneuvoon): kartta siirtyy nykyisestä näkymästä seurantaan.
-    start(p, node) {
+    // color: kulkuneuvon väri pienkartassa.
+    start(p, node, color) {
       if (!p) return;
       if (!saved) {
         saved = {
@@ -267,6 +274,7 @@ export function createRide(map, { onEnd }) {
       exitButton.disabled = false;
       info.replaceChildren(node);
       showBar(null);
+      minimap.start(p, color);
       update(p);
     },
     // Lopeta-nappi ja Esc: takaisin näkymään, josta kyytiin hypättiin.
