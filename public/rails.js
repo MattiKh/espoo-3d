@@ -8,9 +8,10 @@ const CELL = 100; // m
 const REACH = 40; // m: tätä kauempana raiteesta olevaa sijaintia ei siirretä raiteelle
 const WAY_PENALTY = 3; // m: edellisellä raiteella pysymistä suositaan rinnakkaisten raiteiden välillä
 const MIN_TURN = 0.5; // vaihteessa jatketaan vain raiteelle, joka kääntyy alle 60°
-// Oikeanpuoleinen raide (snap): rinnakkaisen raiteen suunta (kosini), etäisyys lähimmästä raiteesta
-// sivusuunnassa (m, vähintään ja alle) ja pituussuunnassa (m, alle).
-const PARALLEL = 0.9, PAIR_MIN = 1.5, PAIR_GAP = 6, PAIR_ALONG = 3;
+// Kaksiraiteisen raitiotien kulkusuunnat (loadRails): rinnakkaisen raiteen suunta (kosini) ja väli
+// sivusuunnassa (m, vähintään ja enintään) ja pituussuunnassa (m, alle). Raiteella, jota kuljetaan
+// sen suunnan vastaisesti, sijainti on näin monta metriä kauempana (snap).
+const PARALLEL = 0.9, PAIR_MIN = 2.4, PAIR_MAX = 5.5, PAIR_ALONG = 3, WRONG_WAY = 8;
 
 let net = null;
 
@@ -44,7 +45,26 @@ export async function loadRails(url) {
       }
     }
   });
-  net = { x, y, stop, ea, eb, kind, way, len, adj, grid, ways: d.raiteet };
+  net = { x, y, stop, ea, eb, kind, way, len, adj, grid, ways: d.raiteet, dir: new Int8Array(ea.length) };
+  // Raitiotiellä oikeanpuoleinen liikenne: raideosuus, jonka vieressä on rinnakkainen raide vain
+  // toisella puolella, on kaksiraiteisen osuuden raide, jota kuljetaan siihen suuntaan, jossa pari on
+  // vasemmalla (dir +1 alusta loppuun, -1 toisinpäin). Yksiraiteisella osuudella, raiteiden
+  // välissä (esim. vaihde tai raideristeys) ja sivuraiteen kohdalla, jossa rinnakkaisia raiteita on
+  // kummallakin puolella, suuntaa ei ole (0).
+  for (let e = 0; e < ea.length; e++) {
+    if (kind[e] !== TRAM) continue;
+    const [tx, ty] = edgeDir(e), mx = (x[ea[e]] + x[eb[e]]) / 2, my = (y[ea[e]] + y[eb[e]]) / 2;
+    let sides = 0;
+    for (const f of grid.get(cellKey(Math.floor(mx / CELL), Math.floor(my / CELL)))) {
+      if (kind[f] !== TRAM || way[f] === way[e]) continue;
+      const [fx, fy] = edgeDir(f);
+      if (Math.abs(fx * tx + fy * ty) < PARALLEL) continue;
+      const q = nearestOn(f, mx, my), lat = (q.x - mx) * ty - (q.y - my) * tx;
+      if (Math.abs(lat) < PAIR_MIN || Math.abs(lat) > PAIR_MAX || Math.abs((q.x - mx) * tx + (q.y - my) * ty) > PAIR_ALONG) continue;
+      sides |= lat > 0 ? 1 : 2;
+    }
+    net.dir[e] = sides === 1 ? -1 : sides === 2 ? 1 : 0;
+  }
 }
 
 export const railsReady = () => net != null;
@@ -57,34 +77,25 @@ function nearestOn(e, px, py) {
 }
 
 // Lähin kohta annetun lajin raiteella: { e, u, x, y, way } (u = osuus raideosuuden alusta), tai
-// null. Edellistä raidetta suositaan, jottei juna hypi rinnakkaisten raiteiden välillä.
-// Kulkusuunnan (dir, yksikkövektori) kanssa rinnakkaisista raiteista valitaan oikeanpuoleinen
-// (oikeanpuoleinen liikenne): kaksiraiteisella osuudella raiteiden väli (raitiotiellä noin 3 m) on
-// sijainnin tarkkuutta pienempi, joten lähin raide on usein vastaantulijoiden.
+// null. Edellistä raidetta suositaan, jottei juna hypi rinnakkaisten raiteiden välillä. Kun
+// kulkusuunta (dir, yksikkövektori) annetaan, kaksiraiteisen raitiotien vastaantulijoiden raide on
+// WRONG_WAY kauempana: raiteiden väli (noin 3 m) on sijainnin tarkkuutta pienempi, joten lähin raide
+// on usein väärä.
 export function snap(px, py, k, prevWay = -1, dir = null) {
   const edges = net?.grid.get(cellKey(Math.floor(px / CELL), Math.floor(py / CELL)));
   if (!edges) return null;
   let best = null, bestScore = REACH;
   for (const e of edges) {
     if (net.kind[e] !== k) continue;
-    const q = nearestOn(e, px, py), score = Math.hypot(q.x - px, q.y - py) + (net.way[e] === prevWay ? 0 : WAY_PENALTY);
+    const q = nearestOn(e, px, py);
+    let score = Math.hypot(q.x - px, q.y - py) + (net.way[e] === prevWay ? 0 : WAY_PENALTY);
+    if (dir && net.dir[e]) {
+      const [dx, dy] = edgeDir(e);
+      if ((dx * dir[0] + dy * dir[1]) * net.dir[e] < 0) score += WRONG_WAY;
+    }
     if (score < bestScore) { bestScore = score; best = q; }
   }
-  if (!best || !dir) return best;
-  // Lähimmän raiteen vieressä (enintään PAIR_GAP oikealla) kulkeva rinnakkainen raide.
-  const rx = dir[1], ry = -dir[0], base = (best.x - px) * rx + (best.y - py) * ry;
-  let right = best, most = base + PAIR_MIN;
-  for (const e of edges) {
-    if (net.kind[e] !== k) continue;
-    const [dx, dy] = edgeDir(e);
-    if (Math.abs(dx * dir[0] + dy * dir[1]) < PARALLEL) continue;
-    const q = nearestOn(e, px, py), lat = (q.x - px) * rx + (q.y - py) * ry;
-    if (lat > most && lat - base < PAIR_GAP && Math.abs((q.x - best.x) * dir[0] + (q.y - best.y) * dir[1]) < PAIR_ALONG) {
-      right = q;
-      most = lat;
-    }
-  }
-  return right;
+  return best;
 }
 
 // Raideosuuden suunta (yksikkövektori alusta loppuun).

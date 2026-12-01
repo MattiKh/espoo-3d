@@ -24,6 +24,14 @@ const HFP_DELAY = 2300;
 const RAIL_DELAY = 9000;
 const MAX_EXTRAPOLATE = 2500; // ms: jos seuraava sijainti viipyy, jatketaan entiseen suuntaan
 const SMOOTH_MS = 160; // viimeisen pehmennyksen aikavakio
+// Kellojen ero (Clock): alkuarvo on näin monen ensimmäisen viestin mediaani, ja yksittäinen viesti
+// siirtää arviota painollaan enintään näin monen millisekunnin verran.
+const OFFSET_INIT = 15, OFFSET_STEP = 250;
+// Bussin piirretty liike (follow): nopeus seuraa sijainneista laskettua reittiä aikavakiolla
+// FOLLOW_MS, ja ero reittiin kurotaan enintään nopeudella CATCH_GAIN · ero ja sellaisella, että
+// CATCH_ACC:n jarrutus riittää (ei mene ohi). Kiihtyvyys on rajattu menosuunnassa ACC_ALONG ja
+// sivuttain ACC_SIDE (m/s²; kaarteet). Tätä suurempi ero (m) on katkos, ja bussi siirretään heti.
+const FOLLOW_MS = 150, CATCH_GAIN = 2, CATCH_ACC = 1, ACC_ALONG = 2.5, ACC_SIDE = 4, FOLLOW_RESET = 50;
 const HFP_TIMEOUT = 30000;
 const RAIL_TIMEOUT = 120000; // raiteilla kulkevia jatketaan katkoksen yli, joten ne pidetään pidempään
 const DEADRECKON_MAX = 90000; // ms: näin kauan raiteilla kulkevaa jatketaan ilman uutta sijaintia
@@ -461,12 +469,23 @@ function inRegion(x, y) {
 // ------------------------------------------------------------ liikkeen tasoitus
 
 class Clock {
-  constructor(delay) { this.delay = delay; this.offset = 0; this.n = 0; }
+  constructor(delay) { this.delay = delay; this.offset = 0; this.n = 0; this.first = []; }
   // Ajoneuvojen kello ja selaimen kello eivät ole samassa ajassa, joten ero arvioidaan kaikista
   // viesteistä. Arvio muuttuu hitaasti: nopea muutos siirtäisi kaikkia ajoneuvoja nykäyksellä.
+  // Osa viesteistä saapuu kymmeniä sekunteja myöhässä (ajoneuvo lähettää katkoksen aikana kertyneet
+  // sijainnit), ja niiden ryöppy siirsi arviota puoli sekuntia kerralla, jolloin kaikki ajoneuvot
+  // hyppäsivät taaksepäin. Alkuarvo on siksi ensimmäisten viestien mediaani, ja viestin vaikutus on
+  // rajattu (OFFSET_STEP).
   seen(t) {
+    const d = Date.now() - t;
+    if (this.n < OFFSET_INIT) {
+      this.first.push(d);
+      this.offset = this.first.slice().sort((a, b) => a - b)[this.first.length >> 1];
+      this.n++;
+      return;
+    }
     const a = this.n < 100 ? 1 / ++this.n : 0.002;
-    this.offset += a * (Date.now() - t - this.offset);
+    this.offset += a * Math.max(-OFFSET_STEP, Math.min(OFFSET_STEP, d - this.offset));
   }
   renderTime(wall, delay = this.delay) { return wall - this.offset - delay; }
 }
@@ -493,7 +512,7 @@ function newVehicle(id, kind, clock) {
     dir: null, guessed: true, seedAt: null, info: {}, lastRx: Date.now(), outAt: null,
     elev: null, elevShown: null, elevAt: 0, screen: null, drawnAt: 0, cell: null,
     delay: KINDS[kind].delay ?? clock.delay, headElev: null, headElevAt: 0, dot: null,
-    way: -1, pos: null, heading: null, units: null, lead: null, headShift: 0,
+    way: -1, pos: null, heading: null, railDir: null, units: null, lead: null, headShift: 0, vx: 0, vy: 0,
   };
 }
 
@@ -502,12 +521,10 @@ function addSample(v, s, inside) {
   v.lastRx = Date.now();
   if (rail != null) {
     // Sijainti raiteelle; raidekohta tarvitaan, jos liikettä pitää jatkaa ilman uutta sijaintia.
-    // Menosuunta on liikkeessä HFP:n suunta; seisovalle jää edellinen, jottei se vaihda raidetta.
-    let dir = null;
-    if (KINDS[v.kind].right) {
-      dir = s.hdg != null && (s.spd > 1 || !v.heading) ? [Math.sin(s.hdg * D2R), Math.cos(s.hdg * D2R)] : v.heading;
-    }
-    const p = snap(s.x, s.y, rail, v.way, dir);
+    // Menosuunta (railDir) on liikkeessä HFP:n suunta; seisovalle jää edellinen, jottei se vaihda
+    // raidetta. Suunta ei tule piirretystä reitistä, sillä raiteen vaihto kääntäisi sitä.
+    if (KINDS[v.kind].right && s.hdg != null && (s.spd > 1 || !v.railDir)) v.railDir = [Math.sin(s.hdg * D2R), Math.cos(s.hdg * D2R)];
+    const p = snap(s.x, s.y, rail, v.way, v.railDir);
     if (p) { s.x = p.x; s.y = p.y; s.pos = p; v.way = p.way; }
   } else if (KINDS[v.kind].road && !(last && s.t <= last.t)) keepRight(v, s);
   if (last) {
@@ -661,7 +678,7 @@ function walkTrail(v, ds, scale, out, outZ = null) {
   }
 }
 
-function advance(v, wall, k) {
+function advance(v, wall, k, dt) {
   const tr = v.clock.renderTime(wall, v.delay);
   if (v.outAt != null && tr >= v.outAt) { removeVehicle(v); return; } // ajoi Espoon ulkopuolelle
   if (!v.samples.length) return;
@@ -669,12 +686,16 @@ function advance(v, wall, k) {
   let [tx, ty] = rail != null ? railTarget(v, tr) : targetAt(v.samples, tr);
   if (v.x == null || Math.hypot(tx - v.x, ty - v.y) > 150) {
     v.x = tx; v.y = ty; v.trail = []; v.railZ = null;
+    const [px, py] = targetAt(v.samples, tr - 100);
+    v.vx = (tx - px) * 10; v.vy = (ty - py) * 10;
+  } else if (KINDS[v.kind].road) {
+    follow(v, tx, ty, targetAt(v.samples, tr - 100), dt / 1000);
   } else {
     if (rail != null && !mayMove(v, tx, ty)) { tx = v.x; ty = v.y; }
     v.x += (tx - v.x) * k; v.y += (ty - v.y) * k;
   }
   if (rail != null) {
-    const p = snap(v.x, v.y, rail, v.way, KINDS[v.kind].right ? v.heading : null);
+    const p = snap(v.x, v.y, rail, v.way, v.railDir);
     if (p) { v.x = p.x; v.y = p.y; v.pos = p; v.way = p.way; }
   }
   if (KINDS[v.kind].grade) updateRailZ(v);
@@ -682,6 +703,39 @@ function advance(v, wall, k) {
   const T = v.trail, a = T[T.length - 2], b = T[T.length - 1];
   const d = a && Math.hypot(b[0] - a[0], b[1] - a[1]);
   if (d > 0.1) v.heading = [(b[0] - a[0]) / d, (b[1] - a[1]) / d];
+}
+
+// Bussin piirretty liike rajatulla kiihtyvyydellä: nopeus seuraa tavoitteen (sijainneista laskettu
+// reitti, p 100 ms aiemmin) nopeutta, ja ero tavoitteeseen kurotaan. GPS-sijainnin hyppy, myöhässä
+// tullut sijainti tai kaistan vaihto näkyy siksi pehmeänä kiihdytyksenä tai hidastuksena eikä
+// nykäyksenä. Taaksepäin ei liikuta, ellei tavoitekin liiku taaksepäin: jos piirretty bussi on
+// mennyt pysähtyvän tavoitteen ohi, se odottaa.
+function follow(v, tx, ty, [px, py], s) {
+  const Vx = (tx - px) * 10, Vy = (ty - py) * 10, ex = tx - v.x, ey = ty - v.y, e = Math.hypot(ex, ey);
+  if (e > FOLLOW_RESET) { v.x = tx; v.y = ty; v.vx = Vx; v.vy = Vy; return; }
+  const c = e > 1e-6 ? Math.min(e * CATCH_GAIN, Math.sqrt(2 * CATCH_ACC * e)) / e : 0;
+  const tau = Math.max(FOLLOW_MS / 1000, s);
+  let ax = (Vx + ex * c - v.vx) / tau, ay = (Vy + ey * c - v.vy) / tau;
+  const sp = Math.hypot(v.vx, v.vy);
+  if (sp > 0.5) {
+    const ux = v.vx / sp, uy = v.vy / sp;
+    const along = Math.max(-ACC_ALONG, Math.min(ACC_ALONG, ax * ux + ay * uy));
+    const side = Math.max(-ACC_SIDE, Math.min(ACC_SIDE, ax * uy - ay * ux));
+    ax = along * ux + side * uy;
+    ay = along * uy - side * ux;
+  } else {
+    const a = Math.hypot(ax, ay);
+    if (a > ACC_ALONG) { ax *= ACC_ALONG / a; ay *= ACC_ALONG / a; }
+  }
+  v.vx += ax * s;
+  v.vy += ay * s;
+  const h = v.heading;
+  if (h) {
+    const back = v.vx * h[0] + v.vy * h[1];
+    if (back < 0 && Vx * h[0] + Vy * h[1] > -0.5) { v.vx -= back * h[0]; v.vy -= back * h[1]; }
+  }
+  v.x += v.vx * s;
+  v.y += v.vy * s;
 }
 
 // ------------------------------------------------------------ raiteilla kulkevat
@@ -2089,7 +2143,7 @@ function tick() {
   lastTick = now;
   lastDt = dt;
   const k = 1 - Math.exp(-dt / SMOOTH_MS), wall = Date.now();
-  for (const v of vehicles.values()) advance(v, wall, k);
+  for (const v of vehicles.values()) advance(v, wall, k, dt);
   advanceShips(wall, dt);
   if (selected) popup.setLngLat(anchorOf(selected, now));
 }
