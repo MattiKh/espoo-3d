@@ -31,7 +31,7 @@
 // Autot ovat havainnollisia: yksittäiset autot eivät ole todellisia.
 
 import * as THREE from "https://unpkg.com/three@0.169.0/build/three.module.min.js";
-import { deckHeightAt, gameDecksAt, rawElevationAt } from "./bridges.js";
+import { deckHeightAt, gameDecksAt, liftedAt, rawElevationAt } from "./bridges.js";
 import { lamValue, watchLam } from "./lam.js";
 import { P, Shape, busSamples, col } from "./transit.js";
 
@@ -62,6 +62,9 @@ const LANE_LIFT = 0.8;
 // ~100 m; kadut ovat enimmäkseen maanpinnassa, joten niille riittää lyhyempi).
 const CONTEXT = 300, CONTEXT_STREET = 60;
 const HEIGHT_RECHECK_STREET = 20000; // ms: katujen korkeudet lasketaan uudelleen harvemmin
+// Liitokset: solmun ajoratojen päät, jotka ovat näin lähellä (m) toisiaan, tukevat samaa solmun korkeutta;
+// päät taipuvat solmun korkeuteen enintään tällä kaltevuudella, rampin pituus rajattuna (m).
+const JOIN_TOL = 0.6, JOIN_GRADE = 0.08, JOIN_MIN = 15, JOIN_MAX = 120;
 // Auton pystyliike: korkeus seuraa tietä jousena (ominaistaajuus rad/s), jonka kiihtyvyys on rajattu
 // (m/s², maaston korostus mukana), joten profiilin muutos tai liitos ei näy hyppynä. Tätä suurempi ero
 // (m) on aineiston korjaus (esim. siltaruutu latautui), ja auto siirretään heti, jottei se leiju.
@@ -200,6 +203,9 @@ function profileAt(arr, minutes) {
 // ------------------------------------------------------------ verkko
 
 let links = [], nodeOpen = null, nodeIn = null, nodeOut = null, stationDirs = [], signalGroups = [];
+// Solmujen ajoradat ja korkeudet (joinNode; NaN, jos yhdenkään ajoradan profiilia ei ole) ja maaston
+// korostus, jolla ne on laskettu.
+let nodeLinks = [], nodeZ = null, joinExag = 1;
 
 function loadNetwork(d) {
   links = d.tiet.map((row, i) => {
@@ -230,7 +236,7 @@ function loadNetwork(d) {
       roundabout: !!(flags & 4), kavl: null, heavy: null, junction: null, creditLocal: Math.random(),
       name: name >= 0 ? d.nimet[name] : null, a, b, x, y, s, nx, ny, n, len, box: [x0, y0, x1, y1],
       next: [], prev: [], nextMap: new Map(), turns: null, dead: false, deadBox: null, deadLots: null, signals: [], zip: null, area: false, areaOf: null, lots: null, pair: null,
-      cars: Array.from({ length: lanes }, () => []), target: null, lift: null, heightAt: 0, retryAt: 0,
+      cars: Array.from({ length: lanes }, () => []), target: null, fit: null, laneZ: null, lift: null, liftEnds: null, heightAt: 0, retryAt: 0,
       flow: 0, typical: 0, ratio: 1, speed: (limit / 3.6) * FREE, near: [], dirTo: null,
       inflow: 0, feedLanes: null, credit: Math.random(), lamV: null, lamW: 0,
       busLane: !!(flags & 8), blind: null, ahead: null, behind: null, busW: 0, busR: 0, busAt: 0,
@@ -261,6 +267,12 @@ function loadNetwork(d) {
   // päättyy siihen tai siihen liittyy muu kuin pää- tai kokoojakatu (paikallinen liikenne).
   nodeOpen = Uint8Array.from(d.solmut);
   for (const L of links) if (L.kind >= 3) nodeOpen[L.a] = nodeOpen[L.b] = 1;
+  nodeLinks = Array.from({ length: d.solmut.length }, () => []);
+  for (const L of links) {
+    nodeLinks[L.a].push(L);
+    if (L.b !== L.a) nodeLinks[L.b].push(L);
+  }
+  nodeZ = new Float64Array(d.solmut.length).fill(NaN);
   // Valot: saman liittymän valot ovat samassa kierrossa (OSM:ssä tulosuunnilla on usein omat
   // valosolmunsa; enintään SIGNAL_GROUP m toisistaan olevat ovat samaa liittymää). Tulosuunnat jaetaan
   // kahteen pääsuuntaan: vahvimman tulosuunnan (kaistat × kapasiteetti) kanssa yhden- tai vastakkais-
@@ -845,11 +857,14 @@ function posOn(L, s, lat, out) {
 const laneLat = (L, lane) => L.o0 - lane * L.w;
 
 // Korkeus (absoluuttinen, maaston korostus mukana) matkalla s ja sivusiirrolla lat (kaistan nosto,
-// computeHeights), tai null, jos sitä ei vielä ole.
+// computeHeights), tai null, jos sitä ei vielä ole. Profiilin kohdat ovat HEIGHT_STEP-välein ja viimeinen
+// ajoradan lopussa, joten viimeinen väli on lyhyempi.
 function heightOn(L, s, lat = null) {
   const h = L.target;
   if (!h) return null;
-  const f = clamp(s / HEIGHT_STEP, 0, h.length - 1), i = Math.floor(f), j = Math.min(h.length - 1, i + 1), u = f - i;
+  const m = h.length - 2, last = L.len - m * HEIGHT_STEP;
+  const f = s < m * HEIGHT_STEP ? Math.max(0, s / HEIGHT_STEP) : m + clamp((s - m * HEIGHT_STEP) / Math.max(last, 1e-6), 0, 1);
+  const i = Math.min(Math.floor(f), m), j = i + 1, u = f - i;
   let z = h[i] + (h[j] - h[i]) * u;
   if (L.lift && lat != null) {
     const g = clamp((L.o0 - lat) / L.w, 0, L.lanes - 1), a = Math.floor(g), b = Math.min(L.lanes - 1, a + 1), v = g - a, n = h.length;
@@ -1018,16 +1033,18 @@ function turnPoint(T, x, r, out) {
 // maastomalli; nostetun sillan kohdalla myös alkuperäinen maanpinta (kannen alla kulkeva tie);
 // ajoradan suuntaiset 3D-siltojen kannet (niiden kohdalla maastomalli on auki); OSM:n sillalla
 // kantakartan reunaviivojen kansi (3D-sillan ruutu ei ehkä ole vielä ladattu). Maastomalli on
-// ensisijainen. Jos ajorata ei ole silta mutta maastomalli on vieressä olevan sillan kannen tasolla
-// (kantakartta), maastomalliin on leivottu risteävän sillan kansi: se jätetään pois, ja profiili
-// jatkuu naapurikohdista. Null, jos maastomallia ei vielä ole.
+// ensisijainen. Jos ajorata ei ole silta mutta nostettu maastomalli on vieressä olevan sillan kannen
+// tasolla (kantakartta), maastomalliin on leivottu risteävän sillan kansi: se jätetään pois, ja profiili
+// jatkuu naapurikohdista. Nostamaton maastomalli on maanpinta, vaikka kansi olisi samalla tasolla (sillan
+// pää tai OSM:ssä siltana merkitsemätön osuus); sen pois jättäminen jätti profiilin kellumaan sillan
+// päähän. Null, jos maastomallia ei vielä ole.
 function candidatesAt(map, L, s, centerElev, exag) {
   const [x, y] = posOn(L, s, L.o0 - ((L.lanes - 1) * L.w) / 2, [0, 0]), lon = lonOf(x), lat = latOf(y);
   const q = map.queryTerrainElevation([lon, lat]);
   if (q == null) return null;
   // Kansia haetaan vain sillalla tai kantakartan siltaviivan lähellä (3D-kansien haku on raskas).
   const dem = q + centerElev, top = deckHeightAt(lon, lat);
-  const out = !L.bridge && top != null && Math.abs(dem - top * exag) < 1.5 * exag ? [] : [[dem, 0]];
+  const out = !L.bridge && top != null && Math.abs(dem - top * exag) < 1.5 * exag && liftedAt(lon, lat) ? [] : [[dem, 0]];
   const raw = rawElevationAt(lon, lat);
   if (raw != null) out.push([raw * exag, 0.3]);
   if (L.bridge || top != null) {
@@ -1136,34 +1153,111 @@ function computeHeights(map, L, ctx) {
     if (under[j] < 0.05 * ctx.exag || under[j] > cap || under[j - 1] > cap || under[j + 1] > cap) continue;
     for (let i = 0; i < n; i++) out[i] = Math.max(out[i], fitted[i] + under[j] - 2 * lim * (i - j) ** 2);
   }
-  // Kaistojen nosto (LANE_LIFT): kaistan kohdalla maastomallin ja profiilin ero, kun maastomalli on
-  // kohdassa kelvollinen; ajoradan suunnassa suurin kolmesta peräkkäisestä, jottei nosto aaltoile.
-  let lift = null;
+  // Kaistojen maastomalli kaistan kohdalla, kun maastomalli on kohdassa kelvollinen (kaistojen nosto, joinShape).
+  let laneZ = null;
   if (L.lanes > 1 && !L.bridge) {
-    const raw = new Float32Array(L.lanes * n), cap = LANE_LIFT * ctx.exag, p = [0, 0];
+    laneZ = new Float32Array(L.lanes * n).fill(NaN);
+    const p = [0, 0];
     for (let i = 0; i < n; i++) {
       if (!cands[pre + i].some(([, pen]) => pen === 0)) continue;
       for (let k = 0; k < L.lanes; k++) {
         posOn(L, Math.min(L.len, i * HEIGHT_STEP), laneLat(L, k), p);
-        const q = map.queryTerrainElevation([lonOf(p[0]), latOf(p[1])]), d = q == null ? 0 : q + ctx.centerElev - out[i];
-        if (d > 0.05 * ctx.exag && d <= cap) raw[k * n + i] = d;
+        const q = map.queryTerrainElevation([lonOf(p[0]), latOf(p[1])]);
+        if (q != null) laneZ[k * n + i] = q + ctx.centerElev;
       }
     }
-    if (raw.some((v) => v > 0)) {
-      lift = new Float32Array(L.lanes * n);
-      for (let k = 0; k < L.lanes; k++) {
-        for (let i = 0; i < n; i++) lift[k * n + i] = Math.max(raw[k * n + i], raw[k * n + Math.max(0, i - 1)], raw[k * n + Math.min(n - 1, i + 1)]);
-      }
+  }
+  L.fit = out;
+  L.laneZ = laneZ;
+  L.heightAt = ctx.now;
+  joinExag = ctx.exag;
+  joinNode(map, L.a, ctx);
+  joinNode(map, L.b, ctx);
+  return M;
+}
+
+// Liitokset: ajoradat kohtaavat solmussa samalla korkeudella. Solmun korkeus valitaan sen ajoratojen
+// omista sovitetuista päistä (fit) ja solmun kohdan pinnoista (maastomalli, maa nostetun sillan alla,
+// 3D-sillan tai kantakartan kansi): pää saa tuen ajoradoilta, joiden pää on JOIN_TOL sisällä (paino
+// ajoradan pituus, sillalla kaksinkertainen; tunneli vain, jos muuta ei ole), ja kaikilta, jos se on
+// pinnalla; pelkkä pinta saa kolme neljäsosaa kaikkien tuesta. Siten lyhyen tai sillan päässä kelluvan
+// ajoradan pää ei siirrä solmua, ja jos ajoratojen päät ovat eri tasoilla eikä kumpikaan ole pinnalla,
+// solmu on pinnalla. Tasatilanteessa lähempänä päiden keskiarvoa. Solmun korkeus on tukevien päiden
+// painotettu keskiarvo (pelkän pinnan tapauksessa pinta), ja solmun ajoratojen profiilit taivutetaan
+// siihen (joinShape). Tunnelien välisessä solmussa pintoja ei käytetä (maastomalli on tunnelin päällä).
+function joinNode(map, v, ctx) {
+  const ends = [];
+  for (const X of nodeLinks[v]) {
+    if (X.fit) ends.push([X.a === v ? X.fit[0] : X.fit[X.fit.length - 1], X.tunnel ? 1e-3 : clamp(X.len, 2, 200) * (X.bridge ? 2 : 1)]);
+  }
+  const surf = [];
+  if (nodeLinks[v].some((X) => X.fit && !X.tunnel)) {
+    const X0 = nodeLinks[v][0], k = X0.a === v ? 0 : X0.n - 1, lon = lonOf(X0.x[k]), lat = latOf(X0.y[k]);
+    const q = map.queryTerrainElevation([lon, lat]), raw = rawElevationAt(lon, lat), top = deckHeightAt(lon, lat);
+    if (q != null) surf.push(q + ctx.centerElev);
+    if (raw != null) surf.push(raw * ctx.exag);
+    if (top != null) surf.push(top * ctx.exag);
+    for (const d of gameDecksAt(lon, lat)) if (d.k === "tie") surf.push(d.z * ctx.exag);
+  }
+  const tol = JOIN_TOL * ctx.exag, total = ends.reduce((a, [, w]) => a + w, 0);
+  const mean = ends.reduce((a, [e, w]) => a + e * w, 0) / total;
+  let z = NaN, best = 0;
+  for (const [e, own] of [...ends.map(([e]) => [e, true]), ...surf.map((h) => [h, false])]) {
+    let w = 0, sum = 0;
+    for (const [f, wf] of ends) {
+      if (Math.abs(f - e) > tol) continue;
+      w += wf;
+      sum += wf * f;
     }
+    const onSurf = own ? surf.some((h) => Math.abs(h - e) <= tol) : true;
+    const support = w + (onSurf ? (own || w > 0 ? total : 0.75 * total) : 0), at = w > 0 ? sum / w : e;
+    if (support > best + 1e-9 || (support > best - 1e-9 && Math.abs(at - mean) < Math.abs(z - mean))) { best = support; z = at; }
+  }
+  nodeZ[v] = z;
+  for (const X of nodeLinks[v]) if (X.fit) joinShape(X);
+}
+
+// Ajoradan profiili (target) sovituksesta ja päiden solmujen korkeuksista: ero tasataan päästä
+// smoothstep-rampilla, jonka pituus riippuu erosta (JOIN_GRADE); jos rampit eivät mahdu ajoradalle,
+// ero tasataan lineaarisesti päästä päähän. Kaistojen nosto (LANE_LIFT): kaistan kohdalla maastomallin
+// ja profiilin ero; ajoradan suunnassa suurin kolmesta peräkkäisestä, jottei nosto aaltoile. Solmussa
+// nosto on enintään pienin solmun muiden ajoratojen suurimmista nostoista (liftEnds), jottei kaistalta
+// toiselle jatkava auto hyppää liitoksessa; se kasvaa ensimmäisellä välillä.
+function joinShape(L) {
+  const f = L.fit, n = f.length, out = new Float32Array(n), za = nodeZ[L.a], zb = nodeZ[L.b];
+  const da = Number.isNaN(za) ? 0 : za - f[0], db = Number.isNaN(zb) ? 0 : zb - f[n - 1];
+  const ramp = (d) => clamp(Math.abs(d) / (JOIN_GRADE * joinExag), JOIN_MIN, JOIN_MAX), ra = ramp(da), rb = ramp(db);
+  const S = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+  for (let i = 0; i < n; i++) {
+    const s = Math.min(L.len, i * HEIGHT_STEP);
+    out[i] = f[i] + (ra + rb > L.len ? da + (db - da) * (s / L.len) : da * S(1 - s / ra) + db * S(1 - (L.len - s) / rb));
   }
   L.target = out;
-  L.lift = lift;
-  L.heightAt = ctx.now;
-  // Aiemmin lasketut seuraajat, joiden alku ei kohtaa tämän loppua, lasketaan uudelleen.
-  for (const N of L.next) {
-    if (N.target && N.heightAt < L.heightAt && Math.abs(N.target[0] - out[n - 1]) > 1) N.heightAt = 0;
+  L.lift = null;
+  L.liftEnds = [0, 0];
+  if (!L.laneZ) return;
+  const raw = new Float32Array(L.lanes * n), cap = LANE_LIFT * joinExag;
+  for (let k = 0; k < L.lanes; k++) {
+    for (let i = 0; i < n; i++) {
+      const d = L.laneZ[k * n + i] - out[i];
+      if (d > 0.05 * joinExag && d <= cap) raw[k * n + i] = d;
+    }
   }
-  return M;
+  if (!raw.some((v) => v > 0)) return;
+  const lift = new Float32Array(L.lanes * n);
+  for (let k = 0; k < L.lanes; k++) {
+    for (let i = 0; i < n; i++) lift[k * n + i] = Math.max(raw[k * n + i], raw[k * n + Math.max(0, i - 1)], raw[k * n + Math.min(n - 1, i + 1)]);
+  }
+  for (let k = 0; k < L.lanes; k++) {
+    L.liftEnds[0] = Math.max(L.liftEnds[0], lift[k * n]);
+    L.liftEnds[1] = Math.max(L.liftEnds[1], lift[k * n + n - 1]);
+  }
+  for (const [v, i] of [[L.a, 0], [L.b, n - 1]]) {
+    let top = Infinity;
+    for (const X of nodeLinks[v]) if (X !== L && X.fit && !X.tunnel) top = Math.min(top, X.liftEnds?.[X.a === v ? 0 : 1] ?? 0);
+    for (let k = 0; k < L.lanes; k++) lift[k * n + i] = Math.min(lift[k * n + i], top);
+  }
+  L.lift = lift;
 }
 
 // ------------------------------------------------------------ liikennemäärät ja nopeudet
@@ -1914,7 +2008,7 @@ function updateDomain(cx, cy) {
   for (const L of domain) {
     if (next.has(L)) continue;
     for (const list of L.cars) { carCount -= list.filter((c) => !c.ghost).length; list.length = 0; }
-    L.target = null;
+    L.target = L.fit = L.laneZ = L.lift = null;
     // Alueelta poistuvan pysäköintialueen autot ja ruudut tyhjennetään.
     for (const [, lot] of L.lots ?? []) {
       if (!lot.filled || lot.joins.some(([J]) => next.has(J))) continue;
@@ -1926,7 +2020,7 @@ function updateDomain(cx, cy) {
   const added = [...next].filter((L) => !domain.has(L));
   domain = next;
   for (const L of added) {
-    L.target = null;
+    L.target = L.fit = L.laneZ = L.lift = null;
     L.retryAt = 0;
   }
   updateEntries();
@@ -2928,7 +3022,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     } else {
       unwatch?.();
       unwatch = null;
-      for (const L of domain) { for (const list of L.cars) list.length = 0; L.target = null; }
+      for (const L of domain) { for (const list of L.cars) list.length = 0; L.target = L.fit = L.laneZ = L.lift = null; }
       for (const g of ghosts.values()) if (g.hold) g.hold.hold = 0;
       ghosts.clear();
       for (const lot of lots) if (lot.filled) { lot.cars.fill(null); lot.filled = false; }

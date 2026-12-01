@@ -879,13 +879,31 @@ liikennettä on nyt tavalliseen verrattuna.
 - **Korkeus:** ajoradan korkeusprofiili lasketaan 10 metrin välein kaistojen keskikohdasta
   (kaksisuuntaisella tiellä menosuunnan puolelta) vaihtoehdoista: maastomalli,
   nostetun kannen alla alkuperäinen maanpinta, ajoradan suuntaiset 3D-siltojen kannet ja OSM:n
-  sillalla kantakartan kansi (`bridges.js`). Jos ajorata ei ole silta mutta maastomalli on vieressä
-  olevan sillan kannen tasolla, maastomalliin on leivottu risteävän sillan kansi, ja kohta jätetään
-  pois. Profiili sovitetaan vankasti korkeustasoille (dynaaminen ohjelmointi): kaltevuus on enintään
+  sillalla kantakartan kansi (`bridges.js`). Jos ajorata ei ole silta mutta nostettu maastomalli
+  (sen alla on tallennettu maa) on vieressä olevan sillan kannen tasolla, maastomalliin on leivottu
+  risteävän sillan kansi, ja kohta jätetään pois. Nostamaton maastomalli on maanpinta, vaikka kansi
+  olisi samalla tasolla (sillan pää tai OSM:ssä siltana merkitsemätön osuus); aiemmin sekin jätettiin
+  pois, ja profiili jäi kellumaan sillan päähän (esim. Piispansillan rampin pää metrin kannen
+  yläpuolelle). Profiili sovitetaan vankasti korkeustasoille (dynaaminen ohjelmointi): kaltevuus on enintään
   10 % (korostettuna; todellisuudessa noin 7 %), ja yksittäinen kohta voi vetää profiilia enintään
   3 m, joten esimerkiksi Leppävaarassa Turunväylän leveän eritasoliittymän alla maastomallin
   kansikorkeus ei nosta Kehä I:tä mäelle. Sovituksessa on mukana 300 m edeltäjää ja seuraajaa, jotta
   lyhyen ajoradan korkeus päätetään ympäristön mukaan, ja lopuksi tien pystykaarevuus rajataan.
+  Toisiinsa liittyvät ajoradat kohtaavat samalla korkeudella: solmun korkeus valitaan sen ajoratojen
+  sovitetuista päistä ja solmun kohdan pinnoista (maastomalli, maa nostetun kannen alla, 3D-sillan tai
+  kantakartan kansi). Pää saa tuen ajoradoilta, joiden pää on 0,6 m:n sisällä (paino ajoradan pituus,
+  sillalla kaksinkertainen), ja kaikilta, jos se on pinnalla, joten lyhyen tai kelluvan ajoradan pää
+  ei siirrä solmua. Ajoradan profiili taipuu päistään solmun korkeuteen enintään 8 %:n rampilla
+  (15–120 m), ja kaistan nosto solmussa on enintään solmun muiden ajoratojen nosto. Aiemmin kukin
+  ajorata sovitettiin erikseen: Matinkylässä, Leppävaarassa ja Keilaniemessä (799–1 357 liitosta)
+  päät erosivat yli metrin 12–25 liitoksessa (selaimessa Piispansillalla jopa 11 m korostettuna), ja
+  piirretyn auton korkeus hyppäsi yli 0,5 m 36–86 kertaa minuutissa (suurin 5,3 m, Tapiolantie
+  3D-sillan alusta kannelle); nyt eroja ei ole, eikä yli 0,5 m:n hyppyjä (suurin 0,4 m). Sillan
+  profiilikohtia yli metrin irti kannesta oli 6–15, nyt Matinkylässä ja Keilaniemessä ei yhtään
+  (Leppävaaran Hatsinanpuiston ja Inkerinsillan 10 ennallaan), ja yli 0,2 m maan alla olevia
+  profiilikohtia oli 1,1–1,2 %, nyt 0,1–0,2 %, ja piirrettyjä autoja 0,3–0,9 %, nyt 0,05–0,1 %
+  (selaimen korkeusmallilla: pelimaaston ruudut, 3D-sillat, korostus 1,5; nostettujen siltojen kohdat
+  pois lukien). Risteävän 3D-sillan alla kulkevat tiet pysyvät alla.
   Kumpare, jota kaarevuusraja ei seuraa, jättäisi tien maastomallin alle: enintään 1,5 m
   (korostettuna) alittavat kohdat nostetaan maastomallin tasolle, ja nosto vähenee viereisissä
   kohdissa jyrkästi (suurempi alitus on rakenne, esim. aineistosta puuttuva risteävä silta, jota tie ei

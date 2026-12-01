@@ -147,6 +147,15 @@ export function rawElevationAt(lon, lat) {
   return null;
 }
 
+// Voiko korkeusmalli olla pisteessä nostettu kannen tasolle: nostetun ruudun pikseli, jonka alla on
+// tallennettu maa, tai nostettu ruutu, jonka maata ei ole vielä ladattu. Muualla korkeusmalli on maanpinta
+// (Maanmittauslaitoksen korkeusmallista sillat on poistettu).
+export function liftedAt(lon, lat) {
+  const n = 2 ** RAW_ZOOM, X = mercX(lon) * n, Y = mercY(lat) * n, x = Math.floor(X), y = Math.floor(Y);
+  if (!lifted.has(`${RAW_ZOOM}/${x}/${y}`)) return false;
+  return !rawTiles.get(`${x}/${y}`) || rawElevationAt(lon, lat) != null;
+}
+
 // Lähimmän sillan reunan korkeus (N2000, m) pisteessä, tai null, jos siltaa ei ole lähellä.
 export function deckHeightAt(lon, lat) {
   const x = (lon - LON0) * KX, y = (lat - LAT0) * KY;
