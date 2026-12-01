@@ -2743,6 +2743,14 @@ def traffic_lane_maps(node, ins, outs, links):
             if ni - 1 - shift - t < 0:
                 break
             maps[(k, main)][ni - 1 - shift - t] = nm - 1 - t
+        # Risteykseen levenevä tie (turn:lanes): tulijan kaistat jatkuvat suoraan ajavien kaistoille, ja
+        # kääntymiskaistat alkavat niiden vierestä (moottoritien lisäkaista alkaa oikealta, kuten yllä).
+        out_turns = links[main]["suunnat"]
+        if len(cand) == 1 and nm > ni and out_turns:
+            through = {j for j, allowed in enumerate(out_turns) if "through" in allowed}
+            off = max(range(nm - ni, -1, -1), key=lambda o: len(through & set(range(o, o + ni))))
+            if through:
+                maps[(k, main)] = [off + j for j in range(ni)]
         # Kaistojen suunnat (turn:lanes): kaista kytketään vain jatkoille, joiden suuntaan siltä saa ajaa.
         # Kaista, jonka suuntaan ei ole jatkoa (esim. erillisten ajoratojen risteyksessä kääntyminen on
         # vasta seuraavassa solmussa), pysyy ennallaan.
@@ -2826,7 +2834,7 @@ def traffic_network():
     katkaistaan solmuihin, joissa ne yhtyvät toisiin ajoteihin, ja kaksisuuntaisesta tulee linkki
     kumpaankin suuntaan. Bussikaista (traffic_bus_lanes) jätetään muun liikenteen kaistoista pois
     (OSM:n kaistamäärässä se on mukana) ja merkitään lipulla. Palauttaa (linkit, solmujen paikat,
-    solmut, joihin liittyy muita ajoteitä (huoltotiet, pihat), liikennevalojen solmut)."""
+    solmut, joihin liittyy muita ajoteitä (huoltotiet, pihat), liikennevalojen solmut → suunta tai None)."""
     ways, _ = landcover_osm()
     picked, uses_other = [], collections.Counter()
     for tags, pts, ids in ways:
@@ -2840,11 +2848,20 @@ def traffic_network():
     uses = collections.Counter(nid for _, _, ids in picked for nid in ids)
     w, s, e, n = ESPOO_LONLAT
     query = f'[out:json][timeout:120];node["highway"="traffic_signals"]({s},{w},{n},{e});out;'
+    # Valon suunta (forward tai backward väylän suuntaan nähden, muuten kumpikin); hätäajoneuvojen,
+    # raitiovaunujen ja siltojen valot ovat yleensä pimeinä, joten niitä ei oteta mukaan.
+    signals = {}
     with open(overpass_post(query, os.path.join(CACHE, "liikennevalot_osm.json")), encoding="utf-8") as fh:
-        signals = {el["id"] for el in json.load(fh)["elements"] if el["type"] == "node"}
+        for el in json.load(fh)["elements"]:
+            t = el.get("tags", {})
+            if el["type"] != "node" or t.get("traffic_signals") in ("emergency", "tram_priority", "bridge", "level_crossing"):
+                continue
+            d = t.get("traffic_signals:direction") or t.get("direction")
+            signals[el["id"]] = d if d in ("forward", "backward") else None
     links, where = [], {}
     for tags, pts, ids in picked:
-        if tags.get("oneway") == "-1":
+        rev = tags.get("oneway") == "-1"
+        if rev:
             pts, ids = pts[::-1], ids[::-1]
         cut = [0] + [i for i in range(1, len(ids) - 1) if uses[ids[i]] > 1 or uses_other[ids[i]]] + [len(ids) - 1]
         hw = tags["highway"]
@@ -2883,6 +2900,7 @@ def traffic_network():
                     "o0": ((nl - 1) / 2 if oneway else nl - 0.5) * width - bus * width,
                     "leveys": width, "rajoitus": limit, "liput": flags | (8 if has_bus else 0), "nimi": name, "pari": None,
                     "suunnat": traffic_turns(tags, sign > 0, oneway, nl, bus),
+                    "myota": (sign > 0) != rev,  # kulkee OSM-väylän suuntaan
                 })
             if len(pair) == 2:
                 links[pair[0]]["pari"], links[pair[1]]["pari"] = pair[1], pair[0]
@@ -3094,8 +3112,9 @@ def build_traffic_model():
         acc = 0.0
         for j, ((ax, ay), (bx, by)) in enumerate(zip(l["pts"], l["pts"][1:])):
             acc += math.hypot(bx - ax, by - ay)
-            if l["ids"][j + 1] in signals and acc > TRAFFIC_STOP + 1:
-                valot.append([k, dm(acc - TRAFFIC_STOP), l["ids"][j + 1]])
+            nid = l["ids"][j + 1]
+            if nid in signals and acc > TRAFFIC_STOP + 1 and signals[nid] != ("backward" if l["myota"] else "forward"):
+                valot.append([k, dm(acc - TRAFFIC_STOP), nid])
     today = datetime.date.today()
     days = [d for d in (today - datetime.timedelta(days=i) for i in range(1, LAM_DAYS + 8)) if not fi_holiday(d)][:LAM_DAYS]
     stations = traffic_stations(links)

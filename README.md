@@ -612,10 +612,16 @@ liikennettä on nyt tavalliseen verrattuna.
   yksikaistainen katu, jolta lähtee monta suuntaa samalle puolelle), jakaa reunakaistan, joten
   jokaiselta ajoradalta pääsee eteenpäin. Kaistojen ajosuunnat (`turn:lanes`, noin neljäsosalla
   pääväylistä ja pääkaduista) rajaavat kytkentää: esimerkiksi Otaniemessä Kehä I:n kaksi vasenta
-  kaistaa kääntyvät ja kaksi oikeaa jatkavat suoraan. OSM:ssä
+  kaistaa kääntyvät ja kaksi oikeaa jatkavat suoraan. Risteykseen levenevällä tiellä tulijan kaistat
+  jatkuvat suoraan ajavien kaistoille, ja kääntymiskaistat alkavat niiden vierestä (Otaniemessä
+  Kehä I:n kaksi kaistaa jatkuvat pohjoiseen nelikaistaisen risteysosuuden keskimmäisille kaistoille;
+  aiemmin ne jatkuivat vasemmalle kääntyvien kaistalle ja sen viereen, jolloin suoraan ajavat
+  mahtuivat vain yhdelle kaistalle). OSM:ssä
   kiihdytyskaista on yleensä mukana kaistamäärässä (2 + 1 → 3), joten liittyvä kaista päättyy
-  myöhemmin ja autot vaihtavat siltä kaistaa. Liikennevalot (795 pysäytysviivaa) ovat OSM:n
-  `highway=traffic_signals`-solmuista. Bussipysäkit (OSM `highway=bus_stop`, 1 830) kytketään
+  myöhemmin ja autot vaihtavat siltä kaistaa. Liikennevalot (737 pysäytysviivaa) ovat OSM:n
+  `highway=traffic_signals`-solmuista. Suunnallinen valo (`traffic_signals:direction`) koskee vain
+  sen suuntaista ajorataa, ja yleensä pimeät valot (hälytysajoneuvojen, raitiovaunujen, siltojen ja
+  tasoristeysten) jätetään pois. Bussipysäkit (OSM `highway=bus_stop`, 1 830) kytketään
   ajoradalle, jonka oikealla puolella pysäkki on enintään 25 m:n päässä oikeanpuoleisimman kaistan
   reunasta, joten kaksisuuntaisen kadun pysäkki kuuluu vain sen suunnan ajoradalle. Espoon liikennemäärä (arkivuorokausiliikenne viimeisimmältä
   laskentavuodelta, WFS `GIS:Autoliikennemaarat`) kytketään 9 177 ajoradalle: lähin samansuuntainen
@@ -681,16 +687,41 @@ liikennettä on nyt tavalliseen verrattuna.
 - **Risteykset:** tasoristeyksessä tulijat jaetaan suuntaryhmiin: valoissa pääsuunnittain
   (pohjois–etelä ja itä–länsi), muualla etuajo-oikeutetut (liikenneympyrän kehä, muuten paras
   tieluokka) samaan ryhmään ja muut väistämään; samanarvoisessa risteyksessä ryhmät ovat
-  pääsuunnat. Saman liittymän valot ovat samassa vaiheessa (OSM:ssä tulosuunnilla on usein omat
-  valosolmunsa; enintään 60 m toisistaan olevat ovat samaa liittymää): vahvimman tulosuunnan kanssa
-  yhden- tai vastakkaissuuntaiset vuorottelevat muiden kanssa 90 s:n vaiheessa, vihreä jaetaan niiden
-  kapasiteetin mukaan 20–80 % (pelkkä suojatie 70 %), ja kummankin vihreän jälkeen on hetki kaikille
-  punainen. Risteykseen ajava varaa sen omalle ryhmälleen ajoajaksi, väistävä odottaa, kunnes
+  pääsuunnat. Risteykseen ajava varaa sen omalle ryhmälleen ajoajaksi, väistävä odottaa, kunnes
   etuajo-oikeutetun tulijan saapumiseen on vähintään 3,5 s, ja ilman valoja yli 12 s (väistävä 25 s)
-  odottanut ryhmä pääsee seuraavaksi (valoissa vuorot jakavat valot, eikä punaista odottava pysäytä
-  vihreällä ajavia). Risteykseen ei ajeta, jos sen jälkeen ei ole tilaa (lyhyet risteyksen sisäiset
-  ajoradat mukaan), jottei risteys lukkiudu. Yli 2 minuuttia seissyt auto poistuu (kääntyy pihaan),
-  joten ylikuormitetunkaan risteyksen jono ei jää pysyvästi lukkoon.
+  odottanut ryhmä pääsee seuraavaksi (odotus unohdetaan, jos ryhmällä ei enää ole autoa liittymän
+  edessä; aiemmin muuta kautta poistunut odottaja saattoi pysäyttää pääsuunnan pysyvästi).
+- **Liikennevalot:** saman liittymän valot ovat samassa kierrossa (OSM:ssä tulosuunnilla on usein
+  omat valosolmunsa; enintään 60 m toisistaan olevat ovat samaa liittymää, 209 valoryhmää). Tulosuunnat
+  jaetaan kahteen pääsuuntaan (vahvimman tulosuunnan kanssa yhden- tai vastakkaissuuntaiset ja muut)
+  ja ajosuuntiin. Vihreä jaetaan liikennemäärien mukaan minuutin välein: tulosuunnan mallinnettu määrä
+  jaetaan suunnille uloskäyntien määrien suhteessa (kuten autojen reitit) ja kunkin suunnan kaistoille,
+  ja vaiheet saavat aikaa kriittisten (kuormitetuimpien) kaistojen kuormituksen suhteessa
+  (Webster), vähintään 10 s. Kierron pituus on Websterin mukainen (vaihtoihin kuluva aika ja
+  kuormitus suhteessa 1 800 ajon./h kyllästysvirtaan), 60–120 s: hiljaisen ajan pienessä risteyksessä
+  vihreää odotetaan vähemmän, ja aamuruuhkan isoissa risteyksissä (Otaniemi 102–120 s) vaihtoihin
+  kuluu suhteessa vähemmän aikaa. Vihreän jälkeen on 3 s keltaista ja 1,5 s kaikille punaista.
+  Jako muuttuu enintään 5 s ja kierto 10 s päivityksessä, ja uusi jako otetaan käyttöön kierron
+  alussa, joten valo ei hyppää. Valoryhmässä, jossa sivusuunnalla ei ole valoja (esim. pelkkä
+  suojatie), pääsuunnalla on 90 s:n kierrosta vihreää 65 %. Jakoon kuluu noin 1 ms päivityksessä.
+- **Risteysalue:** alue alkaa valon pysäytysviivalta (enintään 40 m ennen liittymää) ja jatkuu alle
+  25 m:n ajoratoja pitkin uloskäynnille (erillisten ajoratojen risteyksissä välikaistat). Autot eivät
+  jää seisomaan risteysalueelle: pysäytysviivalta ajetaan alueelle vain, kun uloskäynnillä liikenne
+  virtaa (ensimmäinen ajaa yli 5 m/s jarruttamatta) tai jonossa on tilaa autolle ja edellä alueella
+  oleville, ja kun alueella jo olevat (edellisen vaiheen viimeiset) eivät ole liittymissä samaan
+  aikaan. Alueen läpi vasemmalle kääntyvä, joka kohtaa alueen liittymässä vastaantulevat, saa oman
+  vaiheensa, jos heitä on vähintään 10 ajon./h kaistaa kohden (vähintään 5 s): pääsuunnan toinen
+  ajosuunta kääntyy vaiheen alussa, kun sen oma suoraan ajava liikenne on jo vihreällä ja
+  vastaantulevilla punainen, ja toinen lopussa (ns. lead–lag), joten vastakkaiset kääntyjät eivät
+  kohtaa toisiaan. Muuten kääntyjä odottaa pysäytysviivalla, kunnes vastaantulevien väli riittää koko
+  käännökseen. Saman valoryhmän alueen sisälle osuva valo (OSM:ssä suunnaton valosolmu risteyksen
+  jälkeen, 23 kpl) jätetään pois. Aamuruuhkan simuloinnissa risteysalueella seisovia autoja oli
+  aiemmin keskimäärin 1–11 (Otaniemi 5,8, Tapiola 10,8, Leppävaara 9,4) ja nyt 0,06–0,6. Yli
+  4 minuuttia (kaksi pisintä valokiertoa) seissyt auto poistuu (kääntyy pihaan), joten
+  ylikuormitetunkaan risteyksen jono ei jää pysyvästi lukkoon. Otaniemessä Kehä I:n pohjoissuunnan
+  läpäisy aamuruuhkassa nousi Laajalahden LAM-pisteellä noin 1 820:sta noin 2 080 ajoneuvoon
+  tunnissa (mitattu 2 860); OSM:n mukaan suoraan pohjoiseen jatkaa kaksi kaistaa, ja samaa
+  liittymää kuormittavat myös kääntyvät ja sivusuunnat.
 - **Kuorma:** verkko ladataan, kun malli on päällä (noin 0,3 s). Sovitus koskee vain liittymäehtoihin
   liittyviä ajoratoja ja jatkaa edellisestä ratkaisusta: mallin päivitys vie noin 20 ms minuutin
   välein ja tavallisen tason laskenta noin 25 ms vartin välein. Tiheällä alueella (Leppävaara,
@@ -700,14 +731,16 @@ liikennettä on nyt tavalliseen verrattuna.
   kiihtyvyydestä, joten autot liikkuvat joka piirtokerralla kuten muut ajoneuvot): autot ajavat
   kaistoja pitkin älykkään kuljettajan mallilla
   (IDM: henkilöauto, pakettiauto, kuorma-auto ja rekka omine kiihtyvyyksineen ja aikaväleineen,
-  kuorma-autot enintään 83 km/h). Liittymässä reitti valitaan lähtevien ajoratojen määrien
+  kuorma-autot enintään 83 km/h; henkilöautojen jono purkautuu valoista noin 1,9 s:n välein, eli
+  kyllästysvirta on noin 1 900 ajon./h kaistaa kohden). Liittymässä reitti valitaan lähtevien ajoratojen määrien
   suhteessa 1,5 km eteenpäin; reitti ei palaa jo ajetulle ajoradalle eikä käänny 80 m:n matkalla
   vastakkaiseen suuntaan (erillisten ajoratojen risteyksessä kaksi vasenta käännöstä), koska
   liittymän sisäinen kierto lukitsisi liittymän. Kaistaa vaihdetaan reitin ja päättyvän kaistan mukaan (sitä
   pienemmällä välillä, mitä lähempänä kaistan loppu on; vaihtaja hidastaa hieman löytääkseen raon,
   ja ensimmäinen kokonaan takana tuleva jättää tilaa), ohittaakseen ja palatakseen oikealle. Jos
   liittymää varten ei ehdi vaihtaa kaistaa, ajetaan ohi. Samalle kaistalle eri ajoradoilta
-  liittyvät vuorottelevat 120 m:n matkalla (vetoketju; punaista odottava ei ole vuorossa), eikä autoja
+  liittyvät vuorottelevat 120 m:n matkalla (vetoketju; valoissa tai liittymässä odottava ja sen takana
+  jonottavat eivät ole vuorossa), eikä autoja
   päästetä liittymän tai tulokaistan alun yli toisen päälle. Liittymän sisäiselle lyhyelle ajoradalle
   (alle 25 m) auto ajaa suoraan kaistalle, jolta sen reitti jatkuu, koska siinä ei ehdi vaihtaa
   kaistaa. Rampeilla kaarteet hidastavat (sivukiihtyvyys enintään 2,2 m/s²). Autoja tulee alueelle
@@ -717,7 +750,12 @@ liikennettä on nyt tavalliseen verrattuna.
 - **Piirto:** autot ovat yksinkertaisia malleja (henkilö- ja pakettiautot värikkäinä, kuorma-autot
   ja rekat ohjaamon ja perävaunun väreissä; rekan perävaunu kääntyy erikseen) joukkoliikenteen
   3D-tasolla. Tunnelissa autot eivät näy. OSM:n rampit alkavat pääväylän keskilinjalta, joten auton
-  sivusuuntainen paikka tasoitetaan ajoradan vaihtuessa.
+  sivusuuntainen paikka tasoitetaan ajoradan vaihtuessa. Liikennevalot näkyvät autojen kanssa:
+  opastin (tolppa ja kolmen lampun kotelo keltareunaisella taustalevyllä, puolitoistakertaisena)
+  on pysäytysviivan kohdalla ajoradan oikeassa reunassa ja palava lamppu valon tilan mukaan
+  punainen, keltainen tai vihreä. Jos risteysalueen läpi vasemmalle kääntyvillä on oma vaihe,
+  vasemmassa reunassa on nuoliopastin. Palavan lampun hehku (12 kuvapistettä) näyttää valon tilan
+  kauempaakin.
 - **Korkeus:** ajoradan korkeusprofiili lasketaan 10 metrin välein vaihtoehdoista: maastomalli,
   nostetun kannen alla alkuperäinen maanpinta, ajoradan suuntaiset 3D-siltojen kannet ja OSM:n
   sillalla kantakartan kansi (`bridges.js`). Jos ajorata ei ole silta mutta maastomalli on vieressä

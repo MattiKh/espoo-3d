@@ -67,8 +67,25 @@ const ZIP = 120; // m: samalle kaistalle liittyvät vuorottelevat näin kaukaa l
 const LC_TIME = 3.5; // s: kaistanvaihdon kesto
 const LC_CHECK = 1.0; // s: kaistanvaihtoa harkitaan näin usein
 const LC_COOLDOWN = 5; // s: vaihdon jälkeen ei vapaaehtoista vaihtoa
-const CYCLE = 90; // s: liikennevalojen vaihe
-const SIGNAL_GROUP = 60; // m: näin lähellä toisiaan olevat valot ovat samaa liittymää (yhteinen vaihe)
+// Liikennevalot: saman liittymän valot (enintään SIGNAL_GROUP m toisistaan) ovat yhteisessä kierrossa,
+// jossa kaksi pääsuuntaa vuorottelevat. Vihreä jaetaan liikennemäärien mukaan (splitSignals): vaiheet
+// saavat aikaa kriittisten kaistojen kuormituksen suhteessa, vähintään MIN_GREEN s, ja kierron pituus on
+// Websterin mukainen (vaihtoihin kuluva aika ja kuormitus suhteessa kyllästysvirtaan SATURATION
+// ajon./h kaistaa kohden), CYCLE_MIN–CYCLE_MAX s. Vihreän jälkeen on YELLOW s keltaista ja ALL_RED s
+// kaikille punaista. Risteysalueen läpi vasemmalle kääntyvillä (erillisten ajoratojen risteys) on oma
+// vihreä, kun vastaantulevilla on punainen, jos heitä on vähintään LEFT_FLOW ajon./h kaistaa kohden
+// (vähintään MIN_LEFT s): pääsuunnan toinen ajosuunta kääntyy vaiheen alussa (oma suoraan ajava liikenne
+// jo vihreällä) ja toinen lopussa (oma vielä vihreällä). Muuten he kääntyvät vihreällä, kun
+// vastaantulevien väli riittää. Jako muuttuu enintään SPLIT_STEP s ja kierto CYCLE_STEP s päivityksessä,
+// ja uusi jako otetaan käyttöön kierron alussa. Ilman sivusuunnan valoja (esim. pelkkä suojatie)
+// pääsuunnalla on CYCLE s:n kierrosta vihreää 65 %.
+const CYCLE = 90, CYCLE_MIN = 60, CYCLE_MAX = 120, SATURATION = 1800, CYCLE_STEP = 10;
+const SIGNAL_GROUP = 60, YELLOW = 3, ALL_RED = 1.5, MIN_GREEN = 10, MIN_LEFT = 5, LEFT_FLOW = 10, SPLIT_STEP = 5;
+// Risteysalue alkaa valosta, joka on enintään AREA m ennen ajoradan loppua, ja jatkuu alle INNER m:n
+// ajoratoja pitkin (enintään AREA_LINKS ajorataa) uloskäynnille. Alueelle ajetaan vain, kun sen jälkeen
+// on tilaa (roomAhead: uloskäynnillä liikenne virtaa, eli ensimmäinen ajaa yli ROOM_FLOW m/s
+// jarruttamatta, tai jonossa on tilaa), joten autot eivät jää seisomaan risteykseen.
+const AREA = 40, INNER = 25, AREA_LINKS = 4, ROOM_FLOW = 5;
 // Tasoristeys: risteykseen ajava varaa sen omalle suuntaryhmälleen (JUNCTION_SIZE + auton pituus
 // ajoaikana); väistävä odottaa, kunnes etuajo-oikeutetun tulijan saapumiseen on vähintään YIELD_GAP s.
 // Kauemmin kuin FAIR_WAIT (väistävä FAIR_WAIT_YIELD) odottanut ryhmä pääsee seuraavaksi, jottei tasainen
@@ -81,8 +98,9 @@ const STREET_DAILY = { 2: 4000, 3: 1200, 4: 250 };
 // ajon./h kaistaa kohden luokittain; kaduilla valo- ja tasoristeykset rajaavat läpäisyä
 const CAPACITY = [2100, 1900, 900, 700, 500];
 // s: näin kauan seissyt auto poistuu (kääntyy pihaan tai pysäköi); jono ei voi jäädä pysyvästi lukkoon,
-// vaikka kysyntä ylittäisi risteysten läpäisyn (vrt. liikennesimulaattorien teleportti).
-const STUCK_LIMIT = 120;
+// vaikka kysyntä ylittäisi risteysten läpäisyn (vrt. liikennesimulaattorien teleportti). Valojonossa
+// odotetaan enintään kaksi pisintä kiertoa.
+const STUCK_LIMIT = 240;
 const FREE_STREET = 0.95; // kadun keskinopeus rajoitukseen nähden
 const A_LAT = 2.2; // m/s²: kaarteen sivukiihtyvyys, josta rampin nopeus
 const FREE = 1.03; // vapaan liikenteen keskinopeus nopeusrajoitukseen nähden
@@ -105,9 +123,10 @@ const BUS_SPREAD = [500, 400, 200, 150, 120], BUS_MEMORY = 300, BUS_HALF = 6, BU
 
 // Ajoneuvot: pituus (m), kiihtyvyys ja mukava jarrutus (m/s²), aikaväli edellä ajavaan (s),
 // pienin väli (m) ja suurin nopeus (m/s; kuorma-autot 80 km/h). Osuudet tulevat LAM-pisteiden luokista.
+// Henkilöautojen jono purkautuu valoista noin 1,9 s:n välein (kyllästysvirta noin 1 900 ajon./h).
 const TYPES = [
-  { name: "Henkilöauto", len: [4.2, 4.9], a: 1.5, b: 2.5, T: [1.0, 1.6], s0: 2.0, vmax: 40 },
-  { name: "Pakettiauto", len: [5.3, 5.3], a: 1.2, b: 2.3, T: [1.3, 1.7], s0: 2.0, vmax: 34 },
+  { name: "Henkilöauto", len: [4.2, 4.9], a: 2.0, b: 2.5, T: [0.9, 1.4], s0: 2.0, vmax: 40 },
+  { name: "Pakettiauto", len: [5.3, 5.3], a: 1.6, b: 2.3, T: [1.1, 1.5], s0: 2.0, vmax: 34 },
   { name: "Kuorma-auto", len: [9.5, 9.5], a: 0.8, b: 2.0, T: [1.6, 2.0], s0: 2.5, vmax: 23 },
   { name: "Rekka", len: [16.5, 16.5], a: 0.6, b: 2.0, T: [1.8, 2.2], s0: 3.0, vmax: 23 },
 ];
@@ -161,7 +180,7 @@ function profileAt(arr, minutes) {
 
 // ------------------------------------------------------------ verkko
 
-let links = [], nodeOpen = null, nodeIn = null, nodeOut = null, stationDirs = [];
+let links = [], nodeOpen = null, nodeIn = null, nodeOut = null, stationDirs = [], signalGroups = [];
 
 function loadNetwork(d) {
   links = d.tiet.map((row, i) => {
@@ -191,7 +210,7 @@ function loadNetwork(d) {
       i, kind, lanes, o0: o0 / 10, w: w / 10, limit, vmax: limit / 3.6, bridge: !!(flags & 1), tunnel: !!(flags & 2),
       roundabout: !!(flags & 4), kavl: null, heavy: null, junction: null, creditLocal: Math.random(),
       name: name >= 0 ? d.nimet[name] : null, a, b, x, y, s, nx, ny, n, len, box: [x0, y0, x1, y1],
-      next: [], prev: [], nextMap: new Map(), signals: [], zip: null,
+      next: [], prev: [], nextMap: new Map(), signals: [], zip: null, area: false, areaOf: null,
       cars: Array.from({ length: lanes }, () => []), target: null, heightAt: 0, retryAt: 0,
       flow: 0, typical: 0, ratio: 1, speed: (limit / 3.6) * FREE, near: [], dirTo: null,
       inflow: 0, feedLanes: null, credit: Math.random(), lamV: null, lamW: 0,
@@ -223,13 +242,13 @@ function loadNetwork(d) {
   // päättyy siihen tai siihen liittyy muu kuin pää- tai kokoojakatu (paikallinen liikenne).
   nodeOpen = Uint8Array.from(d.solmut);
   for (const L of links) if (L.kind >= 3) nodeOpen[L.a] = nodeOpen[L.b] = 1;
-  // Valot: saman liittymän valot ovat samassa vaiheessa (OSM:ssä tulosuunnilla on usein omat
+  // Valot: saman liittymän valot ovat samassa kierrossa (OSM:ssä tulosuunnilla on usein omat
   // valosolmunsa; enintään SIGNAL_GROUP m toisistaan olevat ovat samaa liittymää). Tulosuunnat jaetaan
   // kahteen pääsuuntaan: vahvimman tulosuunnan (kaistat × kapasiteetti) kanssa yhden- tai vastakkais-
-  // suuntaiset (0) ja muut (1). Pääsuunnat vuorottelevat, vihreä jaetaan niiden kapasiteetin mukaan
-  // (20–80 %; pelkkä suojatie 70 %), ja kummankin vihreän jälkeen on hetki kaikille punainen.
+  // suuntaiset (0) ja muut (1). Vihreä jaetaan liikennemäärien mukaan (splitSignals); valoryhmässä,
+  // jossa sivusuunnalla ei ole valoja (esim. pelkkä suojatie), pääsuunnalla on vihreää 65 %.
   const sigs = d.valot.map(([i, s, id]) => {
-    const L = links[i], sig = { s: s / 10, phase: 0, axis: 0, from: 0, to: 1 };
+    const L = links[i], sig = { L, s: s / 10, axis: 0, side: 0, group: null, moves: [], lefts: new Set() };
     L.signals.push(sig);
     return { L, sig, id, p: posOn(L, s / 10, 0, [0, 0]), t: tangentAt(L, s / 10) };
   });
@@ -241,20 +260,42 @@ function loadNetwork(d) {
   }
   const groups = new Map();
   sigs.forEach((g, k) => (groups.get(group(k)) ?? groups.set(group(k), []).get(group(k))).push(g));
+  signalGroups = [];
   for (const list of groups.values()) {
     const cap = (g) => g.L.lanes * CAPACITY[g.L.kind], main = list.reduce((a, g) => (cap(g) > cap(a) ? g : a));
-    const sum = [0, 0];
+    // Kierron alku (s) vaihtelee liittymittäin; uusi jako (next) otetaan käyttöön hetkellä switchAt.
+    const G = {
+      sigs: list.map((g) => g.sig), start: -((Math.min(...list.map((g) => g.id)) * 7919) % CYCLE), cycle: CYCLE,
+      green: null, win: null, next: null, nextCycle: CYCLE, switchAt: 0, single: false,
+    };
+    // Ajosuunta pääsuunnan sisällä: vahvimman tulosuunnan kanssa samaan (0) tai vastakkaiseen (1)
+    // suuntaan; sivusuunnalla vertailusuunta on 90° vasemmalle.
     for (const g of list) {
-      g.sig.axis = Math.abs(g.t[0] * main.t[0] + g.t[1] * main.t[1]) > 0.7 ? 0 : 1;
-      sum[g.sig.axis] += cap(g);
+      const dot = g.t[0] * main.t[0] + g.t[1] * main.t[1];
+      g.sig.axis = Math.abs(dot) > 0.7 ? 0 : 1;
+      g.sig.side = (g.sig.axis ? g.t[1] * main.t[0] - g.t[0] * main.t[1] : dot) > 0 ? 0 : 1;
+      g.sig.group = G;
     }
-    const share = sum[1] ? clamp(sum[0] / (sum[0] + sum[1]), 0.2, 0.8) : 0.7, phase = (Math.min(...list.map((g) => g.id)) * 7919) % CYCLE;
-    for (const { sig } of list) {
-      sig.phase = phase;
-      [sig.from, sig.to] = sig.axis === 0 ? [0, share - 0.05] : [share, 0.95];
-    }
+    signalGroups.push(G);
   }
+  for (const G of signalGroups) for (const sig of G.sigs) signalMoves(sig);
+  // Saman valoryhmän risteysalueen sisällä oleva valo (OSM:ssä suunnaton valosolmu risteyksen
+  // jälkeen, esim. toisen suunnan pysäytysviiva) ei koske alueelle jo tulleita: se poistetaan.
+  for (const G of signalGroups) {
+    G.sigs = G.sigs.filter((sig) => {
+      if (!sig.L.areaOf?.has(G)) return true;
+      sig.L.signals.splice(sig.L.signals.indexOf(sig), 1);
+      return false;
+    });
+  }
+  signalGroups = signalGroups.filter((G) => G.sigs.length);
+  for (const G of signalGroups) G.single = !G.sigs.some((sig) => sig.axis === 1);
   buildJunctions();
+  for (const G of signalGroups) {
+    for (const sig of G.sigs) protectLefts(sig);
+    const ph = signalPhases(signalLoad(G));
+    G.win = signalWindows(G, fit(ph.want, ph.mins, CYCLE - ph.lost));
+  }
   // Haarautumattomat ketjut (solmussa yksi tulija ja yksi lähtijä): ketjun ajoradoilla on sama määrä,
   // joten ennakko painotetaan kerran ketjua kohden (OSM pilkkoo tien esim. siltojen kohdalta).
   const root = links.map((L) => L.i), find = (i) => (root[i] === i ? i : (root[i] = find(root[i])));
@@ -356,6 +397,287 @@ function busSetup(stops) {
   }
 }
 
+// ------------------------------------------------------------ liikennevalot
+
+// Valon tulosuunnan suunnat risteysalueen läpi: reitti uloskäynnille (kullakin askeleella myös
+// vaihtoehdot, joiden määrien suhteessa reitti valitaan; U-käännökset eivät ole vaihtoehtoja, kuten
+// extendRoute), sitä käyttävät tulosuunnan kaistat (kuten autojen kaistanvalinta, validChain) ja
+// kääntyykö se alueen läpi vasemmalle (yli 45°; oma vaihe ratkaistaan protectLefts). Alueen ajoradat
+// merkitään (L.area).
+function signalMoves(sig) {
+  const L = sig.L, area = L.len - sig.s < AREA, [ax, ay] = tangentAt(L, sig.s);
+  const back = (N) => {
+    const [nx, ny] = tangentAt(N, Math.min(N.len, 10));
+    return ax * nx + ay * ny < -0.8;
+  };
+  const walk = (A, steps) => {
+    const cands = A.next.filter((N) => A.nextMap.get(N).some((j) => j >= 0) && !back(N));
+    for (const N of cands) {
+      const path = [...steps, [N, cands]];
+      if (area && N.len < INNER && path.length < AREA_LINKS && N.next.length) {
+        N.area = true;
+        (N.areaOf ??= new Set()).add(sig.group);
+        walk(N, path);
+        continue;
+      }
+      const [ex, ey] = tangentAt(N, Math.min(N.len, 5)), turn = Math.atan2(ax * ey - ay * ex, ax * ex + ay * ey);
+      const lanes = validChain([L, ...path.map(([X]) => X)]).flatMap((v, i) => (v ? [i] : []));
+      sig.moves.push({ path, lanes, left: path.length > 1 && turn > Math.PI / 4 });
+    }
+  };
+  walk(L, []);
+}
+
+// Risteysalueen läpi vasemmalle kääntyvä tarvitsee oman vaiheen, jos se kohtaa alueen liittymässä
+// (valon ajoradan tai alueen ajoradan lopussa) vastaantulevat: saman valoryhmän ja pääsuunnan toisen
+// ajosuunnan valon ajoradalta tai sen jälkeisiltä alueen ajoradoilta tulevat. Muut suunnat ajavat
+// pääsuunnan vihreällä (yksittäisen solmun risteyksessä vastaantulevat ovat samassa suuntaryhmässä).
+function protectLefts(sig) {
+  const opposing = (Y) => {
+    const seen = new Set(), stack = [[Y, 0]];
+    while (stack.length) {
+      const [X, k] = stack.pop();
+      if (seen.has(X)) continue;
+      seen.add(X);
+      if (X.signals.some((g) => g.group === sig.group && g.axis === sig.axis && g.side !== sig.side)) return true;
+      if (X.area && k < AREA_LINKS) for (const P of X.prev) stack.push([P, k + 1]);
+    }
+    return false;
+  };
+  for (const m of sig.moves) {
+    if (!m.left) continue;
+    let A = sig.L, meet = false;
+    for (const [N] of m.path) {
+      const J = A.junction, g = J?.group.get(A);
+      if (J) for (const [Y, gy] of J.group) if (gy !== g && opposing(Y)) meet = true;
+      A = N;
+    }
+    m.left = meet;
+    if (meet) sig.lefts.add(m.path[m.path.length - 1][0]);
+  }
+}
+
+// Jako painojen want suhteessa niin, että kukin saa vähintään miniminsä ja summa on avail.
+function fit(want, mins, avail) {
+  const out = mins.slice(), open = want.map((w, i) => w > 0 || mins[i] > 0);
+  for (let iter = 0; iter < want.length; iter++) {
+    let rest = avail, sum = 0, n = 0;
+    want.forEach((w, i) => { if (open[i]) { sum += w; n++; } else rest -= out[i]; });
+    let low = false;
+    want.forEach((w, i) => {
+      if (!open[i]) return;
+      out[i] = sum > 0 ? (rest * w) / sum : rest / n;
+      if (out[i] < mins[i]) { out[i] = mins[i]; open[i] = false; low = true; }
+    });
+    if (!low) break;
+  }
+  return out;
+}
+
+// Vaiheet pääsuunnittain [alun vasemmalle kääntyvät, molemmat ajosuunnat, lopun vasemmalle kääntyvät]:
+// kriittisten kaistojen kuormitus (ajon./h), vähimmäisvihreät ja vaihtoihin kuluva aika (s).
+// load[akseli][ajosuunta] = [suoraan ja oikealle, risteysalueen läpi vasemmalle] (ajon./h kaistaa
+// kohden). Ajosuunta 0 kääntyy alussa (sen suoraan ajavat ovat vihreällä koko alun ja yhteisen vaiheen
+// ajan) ja 1 lopussa.
+function signalPhases(load) {
+  const want = [], mins = [];
+  let lost = 0;
+  for (const [[t0, l0], [t1, l1]] of load) {
+    const lead = l0 >= LEFT_FLOW ? l0 : 0, lag = l1 >= LEFT_FLOW ? l1 : 0;
+    want.push(lead, Math.max(t0 - lead, t1 - lag, 0), lag);
+    mins.push(lead ? MIN_LEFT : 0, MIN_GREEN, lag ? MIN_LEFT : 0);
+    lost += (YELLOW + ALL_RED) * (1 + (lead ? 1 : 0) + (lag ? 1 : 0));
+  }
+  return { want, mins, lost };
+}
+
+// Kierron pituus (Webster): (1,5 · vaihtoihin kuluva aika + 5) / (1 − kuormitusaste).
+function cycleFor({ want, mins, lost }) {
+  const y = want.reduce((a, q) => a + q, 0) / SATURATION;
+  const c = (1.5 * lost + 5) / Math.max(0.05, 1 - y);
+  return clamp(c, Math.max(CYCLE_MIN, lost + mins.reduce((a, m) => a + m, 0)), CYCLE_MAX);
+}
+
+// Vihreät ajat kierrossa (s, [alku, loppu]) pääsuunnittain ja ajosuunnittain: suoraan ja oikealle (t)
+// sekä risteysalueen läpi vasemmalle (l, tai null, jos omaa vaihetta ei ole).
+function signalWindows(G, green) {
+  if (G.single) {
+    const w = [[0, 0.65 * CYCLE], [0, 0.65 * CYCLE]];
+    return { t: [w, w], l: [[null, null], [null, null]] };
+  }
+  const t = [], l = [], gap = YELLOW + ALL_RED;
+  let at = 0;
+  for (const a of [0, 1]) {
+    const [lead, both, lag] = green.slice(3 * a, 3 * a + 3);
+    const start1 = at + (lead > 0 ? lead + gap : 0), end0 = start1 + both, lag0 = end0 + (lag > 0 ? gap : 0);
+    const end1 = lag > 0 ? lag0 + lag : end0;
+    t.push([[at, end0], [start1, end1]]);
+    l.push([lead > 0 ? [at, at + lead] : null, lag > 0 ? [lag0, end1] : null]);
+    at = end1 + gap;
+  }
+  return { t, l };
+}
+
+// Kuormitus kaistoittain: tulosuunnan määrä jaetaan suunnille uloskäyntien määrien suhteessa (kuten
+// reitit, extendRoute) ja suunnan kaistoille tasan. Kriittinen kaista on ajosuunnan kuormitetuin.
+function signalLoad(G) {
+  const load = [[[0, 0], [0, 0]], [[0, 0], [0, 0]]];
+  for (const sig of G.sigs) {
+    const L = sig.L, through = new Float64Array(L.lanes), left = new Float64Array(L.lanes);
+    for (const m of sig.moves) {
+      let share = L.flow;
+      for (const [N, cands] of m.path) {
+        let sum = 0;
+        for (const X of cands) sum += Math.max(X.flow, 1);
+        share *= Math.max(N.flow, 1) / sum;
+      }
+      for (const i of m.lanes) (m.left ? left : through)[i] += share / m.lanes.length;
+    }
+    const q = load[sig.axis][sig.side];
+    q[0] = Math.max(q[0], ...through);
+    q[1] = Math.max(q[1], ...left);
+  }
+  return load;
+}
+
+// Vihreät ja kierron pituus liikennemäärien mukaan (updateModel). Kierto muuttuu enintään CYCLE_STEP s
+// ja kukin vihreä enintään SPLIT_STEP s päivityksessä (edellinen jako kierron pituuden suhteessa), ja uusi
+// jako otetaan käyttöön kierron alussa (lightAt); ensimmäinen heti.
+function splitSignals(t) {
+  for (const G of signalGroups) {
+    if (G.single) continue;
+    const ph = signalPhases(signalLoad(G)), old = G.green, same = old?.every((g, i) => (g > 0) === (ph.want[i] > 0 || ph.mins[i] > 0));
+    const cycle = same ? clamp(cycleFor(ph), G.cycle - CYCLE_STEP, G.cycle + CYCLE_STEP) : cycleFor(ph);
+    let green = fit(ph.want, ph.mins, cycle - ph.lost);
+    if (same) {
+      // Kohti tavoitetta enintään SPLIT_STEP; pidennykset ja lyhennykset tasataan, jotta kierto pysyy.
+      const k = (cycle - ph.lost) / old.reduce((a, g) => a + g, 0), prev = old.map((g) => g * k);
+      const delta = green.map((g, i) => clamp(g - prev[i], -SPLIT_STEP, SPLIT_STEP));
+      const up = delta.reduce((a, x) => a + Math.max(x, 0), 0), down = -delta.reduce((a, x) => a + Math.min(x, 0), 0);
+      green = prev.map((g, i) => g + delta[i] * (delta[i] > 0 ? (up > down ? down / up : 1) : (down > up ? up / down : 1)));
+    }
+    G.green = green;
+    const win = signalWindows(G, green);
+    if (old) {
+      G.next = win;
+      G.nextCycle = cycle;
+      G.switchAt = G.start + Math.ceil((t - G.start) / G.cycle) * G.cycle;
+    } else {
+      G.win = win;
+      G.cycle = cycle;
+    }
+  }
+}
+
+// Valon tila hetkellä t (s) tulosuunnan autolle: 0 vihreä, 1 keltainen, 2 punainen. left: auto kääntyy
+// risteysalueen läpi vasemmalle (oma vaihe, jos sellainen on).
+function lightAt(sig, t, left) {
+  const G = sig.group;
+  if (G.next && t >= G.switchAt) {
+    G.win = G.next;
+    G.next = null;
+    G.start = G.switchAt;
+    G.cycle = G.nextCycle;
+  }
+  const [a, b] = (left && G.win.l[sig.axis][sig.side]) || G.win.t[sig.axis][sig.side], f = (t - G.start) % G.cycle;
+  return f >= a && f < b ? 0 : f >= b && f < b + YELLOW ? 1 : 2;
+}
+
+// Kääntyykö auto valon sig jälkeen risteysalueen läpi vasemmalle; reitti valon ajoradan jälkeen
+// alkaa kohdasta r0.
+function turnsLeft(c, sig, r0) {
+  if (!sig.lefts.size) return false;
+  for (let r = r0; r < c.route.length && r < r0 + AREA_LINKS; r++) {
+    const N = c.route[r];
+    if (sig.lefts.has(N)) return true;
+    if (!N.area) return false;
+  }
+  return false;
+}
+
+// Aika (s), jossa auto kulkee matkan d kiihdyttäen nykyisestä nopeudesta (kääntyessä enintään 8 m/s).
+function travelTime(c, d) {
+  const vt = Math.max(c.v, 8), t1 = (vt - c.v) / c.a, d1 = ((c.v + vt) / 2) * t1;
+  return d1 >= d ? (Math.sqrt(c.v * c.v + 2 * c.a * d) - c.v) / c.a : t1 + (d - d1) / vt;
+}
+
+// Onko auto risteysalueella: alueen ajoradalla tai valon (enintään AREA m ennen ajoradan loppua)
+// jälkeen, tai se on jo päättänyt ajaa valosta (keltaisella).
+const insideArea = (o) => o.link.area || o.link.signals.some((g) => o.link.len - g.s < AREA && (o.s > g.s || o.go === g));
+
+// Ehtiikö auto risteysalueen läpi pysähtymättä: reitin liittymissä (valon ajoradan ja alueen
+// ajoratojen päissä) muiden suuntaryhmien varaus päättyy ennen kuin auto saapuu, eikä alueella jo
+// olevia (edellisen vaiheen viimeiset) ole liittymässä samaan aikaan kuin auto. Alueen
+// läpi vasemmalle kääntyvä (all) odottaa myös pysäytysviivan takaa tulevia, joilla on vihreä
+// (vastaantulevat vasemmalle kääntyvät väistävät toisiaan vasta liittymissä). d: auton matka valon
+// ajoradan A loppuun; reitti A:n jälkeen alkaa kohdasta r0.
+function pathClear(c, A, d, r0, t, all) {
+  for (let X = A, r = r0; ; ) {
+    const J = X.junction;
+    if (J) {
+      const g = J.group.get(X), reach = travelTime(c, d), clear = travelTime(c, d + c.len + JUNCTION_SIZE) + 1.5;
+      for (let h = 0; h < J.res.length; h++) if (h !== g && J.res[h] > simTime + reach) return false;
+      for (const [Y, gy] of J.group) {
+        if (gy === g) continue;
+        const stop = Y.signals.find((sg) => Y.len - sg.s < AREA);
+        for (const [Z, extra] of [[Y, 0], ...Y.prev.map((P) => [P, Y.len])]) {
+          if (!domain.has(Z)) continue;
+          for (const list of Z.cars) {
+            for (let i = list.length - 1; i >= 0; i--) {
+              const o = list[i], dist = Z.len - o.s + extra;
+              if (extra && o.route[0] !== Y) continue;
+              if (dist > 250) break;
+              if (!insideArea(o)) {
+                if (!all) break;
+                const ol = stop && turnsLeft(o, stop, extra ? 1 : 0);
+                if (ol || (stop && lightAt(stop, t, false) === 2)) break;
+              }
+              const at = dist / Math.max(o.v, 2);
+              if (at < clear && at + (o.len + JUNCTION_SIZE) / Math.max(o.v, 2) > reach) return false;
+              break;
+            }
+          }
+        }
+      }
+    }
+    const N = c.route[r];
+    if (!N || !N.area || r >= r0 + AREA_LINKS) return true;
+    d += N.len;
+    X = N;
+    r++;
+  }
+}
+
+// Mahtuuko auto risteysalueen jälkeen: uloskäynnillä liikenne virtaa, tai auto ja sen edellä alueella
+// (ajoradan A kohdasta s eteenpäin ja alle INNER m:n ajoradoilla) samaa kaistaa ajavat mahtuvat
+// uloskäynnille. Uloskäynnin ensimmäisen auton perän lisäksi tilaa on matka, jonka se vielä etenee
+// mukavasti jarruttaen (enintään edellä ajavan taakse). Näin autot eivät jää seisomaan risteykseen,
+// eikä risteyksen sisäisistä ajoradoista voi tulla lukkiutuvaa kehää. Reitti A:n jälkeen alkaa
+// kohdasta r0.
+function roomAhead(c, A, lane, s, r0) {
+  let need = c.len + c.s0;
+  for (const o of A.cars[lane]) if (o !== c && o.s > s && o.s > c.s) need += o.len + o.s0;
+  for (let r = r0; r < c.route.length && r < r0 + AREA_LINKS + 1; r++) {
+    const N = c.route[r], j = A.nextMap.get(N)[lane];
+    if (j < 0 || !domain.has(N)) return true;
+    const list = N.cars[j];
+    if (N.len >= INNER) {
+      const first = list[0];
+      if (!first || (first.v > ROOM_FLOW && first.acc > -1)) return true; // tyhjä tai liikenne virtaa
+      let room = first.s - first.len;
+      if (first.v > 0.5) {
+        const lead = list[1];
+        room += Math.min((first.v * first.v) / (2 * first.b), lead ? Math.max(0, lead.s - lead.len - first.s - first.s0) : Infinity);
+      }
+      return room >= need;
+    }
+    for (const o of list) need += o.len + o.s0;
+    A = N;
+    lane = j;
+  }
+  return true;
+}
+
 // Tasoristeykset: solmut, joihin tulee useampi ajorata ja joista ainakin yksi on katu (tai joissa on
 // valot). Tulijat jaetaan suuntaryhmiin: valoissa pääsuunnittain (pohjois–etelä ja itä–länsi), muualla
 // etuajo-oikeutetut (liikenneympyrän kehä, muuten paras tieluokka) yhteen ryhmään ja muut kukin
@@ -371,7 +693,7 @@ function buildJunctions() {
     return Math.abs(tx) > Math.abs(ty) ? 1 : 0;
   };
   for (const list of ins.values()) {
-    const signal = list.some((L) => L.signals.some((sig) => L.len - sig.s < 40));
+    const signal = list.some((L) => L.area || L.signals.some((sig) => L.len - sig.s < AREA));
     if (list.length < 2 || (!signal && list.every((L) => L.kind <= 1))) continue;
     const J = { group: new Map(), yields: new Set(), major: [], res: null, signal };
     const rank = (L) => (L.roundabout ? -1 : L.kind), best = Math.min(...list.map(rank));
@@ -780,6 +1102,7 @@ function updateModel(now = Date.now()) {
     nodeIn[L.b] += L.flow;
     nodeOut[L.a] += L.flow;
   }
+  splitSignals(SIM_EPOCH + simTime);
   const stations = new Set(stationDirs.map((sd) => sd.id)), freshStations = new Set(stationDirs.filter((sd) => sd.measured != null).map((sd) => sd.id));
   summary = { fresh: freshStations.size, total: stations.size, ratio: global, time: t };
   updateEntries();
@@ -1045,6 +1368,7 @@ function newCar(L, lane, s, v) {
         : CAB_COLORS[(Math.random() * CAB_COLORS.length) | 0],
     box: BOX_COLORS[(Math.random() * BOX_COLORS.length) | 0],
     link: L, lane, s, v, acc: 0, route: [], routeEnd: false, valid: null, lcFrom: 0, lcT: 1, lcCool: 0, shift: 0, wants: -1, seek: 0, yieldTo: null,
+    go: null, held: false, passing: null,
     trail: [], checkAt: simTime + Math.random() * LC_CHECK, scr: null, scrAt: 0,
   };
   extendRoute(c);
@@ -1152,29 +1476,16 @@ function arriving(L, lane, d) {
   return false;
 }
 
-// Liikennevalo punaisella (keltaisella pysähdytään, jos se onnistuu mukavasti).
-// Pääsuunta 0 (pohjois–etelä) on vihreällä vaiheen alussa ja suunta 1 (itä–länsi) sen jälkeen.
-const redAt = (sig, t) => {
-  const f = ((t + sig.phase) % CYCLE) / CYCLE;
-  return f < sig.from || f >= sig.to;
-};
+// Liikennevalo punaisella tai keltaisella autolle (left: kääntyy risteysalueen läpi vasemmalle).
+const redAt = (sig, t, left = false) => lightAt(sig, t, left) !== 0;
 
-// Onko risteyksen jälkeen tilaa: reitin lyhyillä risteyksen sisäisillä ajoradoilla (alle INNER m) ei
-// ole hidasta autoa, ja ensimmäisellä pidemmällä on tilaa autolle. Muuten risteyksen sisäiset
-// ajoradat voisivat täyttyä kehäksi, jossa kukaan ei pääse eteenpäin.
-const INNER = 25;
-function clearAhead(c) {
-  let A = c.link, lane = c.lane;
-  for (let k = 0; k < Math.min(c.route.length, 6); k++) {
-    const N = c.route[k], j = A.nextMap.get(N)[lane];
-    if (j < 0 || !domain.has(N)) return true;
-    const first = N.cars[j][0];
-    if (N.len >= INNER) return !first || first.v > 3 || first.s - first.len > c.len + 3;
-    if (N.cars[j].some((o) => o.v < 3)) return false;
-    A = N;
-    lane = j;
+// Onko suuntaryhmällä h autoa liittymän edessä (jonon ensimmäinen enintään 20 m ajoradan lopusta).
+function waitingAt(J, h) {
+  for (const [X, g] of J.group) {
+    if (g !== h || !domain.has(X)) continue;
+    for (const list of X.cars) if (list.length && X.len - list[list.length - 1].s < 20) return true;
   }
-  return true;
+  return false;
 }
 
 // Saako auto ajaa tasoristeykseen: muiden suuntaryhmien varaukset ovat päättyneet, ja väistävällä
@@ -1185,10 +1496,14 @@ function mayEnter(c, J) {
     if (h === g) continue;
     if (J.res[h] > simTime) return false;
     // Kauan odottanut toinen ryhmä ensin (väistävää odotetaan pidempään). Valoissa vuorot jakavat valot:
-    // punaista odottava ei pysäytä vihreällä ajavia.
+    // punaista odottava ei pysäytä vihreällä ajavia. Odotus unohdetaan, jos ryhmällä ei enää ole autoa
+    // liittymän edessä (odottaja poistui muuta kautta).
     if (J.signal) continue;
     const waited = simTime - J.waiting[h];
-    if (waited > (J.yields.size && h > 0 ? FAIR_WAIT_YIELD : FAIR_WAIT) && J.waiting[h] < mine) return false;
+    if (waited > (J.yields.size && h > 0 ? FAIR_WAIT_YIELD : FAIR_WAIT) && J.waiting[h] < mine) {
+      if (waitingAt(J, h)) return false;
+      J.waiting[h] = Infinity;
+    }
   }
   if (!J.yields.has(c.link) || simTime - mine > FAIR_WAIT_YIELD) return true;
   for (const M of J.major) {
@@ -1228,29 +1543,51 @@ function leaderOf(c, list, k, t) {
       A = N;
     }
   }
-  // Valot tällä ja seuraavalla ajoradalla.
-  for (const [A, offset] of [[c.link, 0], [c.route[0], c.link.len]]) {
-    if (!A) continue;
+  // Valot tällä ja seuraavalla ajoradalla: pysäytysviivalla odotetaan oman suunnan punaisen ja
+  // keltaisen ajan (risteysalueen läpi vasemmalle kääntyvä oman vaiheensa), ja vihreälläkin, jos
+  // risteysalueen jälkeen ei ole tilaa (roomAhead) tai alueella jo olevat tai vasemmalle kääntyvän
+  // vastaantulevat ovat tiellä (pathClear). Keltaisella ajetaan, jos pysähtyminen ei onnistuisi
+  // mukavasti; jos tilaa ei ole, jarrutetaan kovemminkin. Odottava ei ole vetoketjussa vuorossa (held).
+  c.held = false;
+  for (let r = 0; r < 2; r++) {
+    const A = r ? c.route[0] : c.link;
+    if (!A?.signals.length) continue;
     for (const sig of A.signals) {
-      const d = offset + sig.s - c.s;
-      if (d < 0 || d > 150 || d >= gap || !redAt(sig, t)) continue;
-      if (c.v * c.v / (2 * c.b * 1.6) > d) continue; // ei ehdi pysähtyä: ajetaan keltaisella
+      const d = (r ? c.link.len : 0) + sig.s - c.s;
+      if (d < 0 || d > 150 || d >= gap || c.go === sig) continue;
+      const left = turnsLeft(c, sig, r), red = redAt(sig, t, left);
+      let wait = red;
+      if (!red && A.len - sig.s < AREA && d < 15 + (c.v * c.v) / (2 * c.b)) {
+        const lane = r ? c.link.nextMap.get(A)[c.lane] : c.lane;
+        wait = lane >= 0 && (!roomAhead(c, A, lane, sig.s, r) || !pathClear(c, A, d + A.len - sig.s, r, t, left));
+      }
+      if (!wait) {
+        if ((c.v * c.v) / (2 * c.b * 1.6) + 1 > d) c.go = sig; // ajaa valosta: ei enää pysähtyisi mukavasti
+        continue;
+      }
+      if ((c.v * c.v) / (2 * (red ? c.b * 1.6 : 6)) > d) { c.go = sig; continue; } // ei ehdi pysähtyä
       gap = d;
       vl = 0;
+      c.held = true;
     }
   }
-  // Tasoristeys: ajoradan lopussa odotetaan, kunnes risteykseen saa ajaa (mayEnter). Luvan saanut,
-  // joka ei enää ehtisi pysähtyä, jatkaa (varaus tehdään risteyksen ylittäessä, crossOver).
+  // Liittymä ajoradan lopussa: odotetaan, kunnes siihen saa ajaa (mayEnter) ja sen jälkeen on tilaa
+  // (roomAhead). Valon edessä odotetaan pysäytysviivalla eikä risteysalueella; alueella jo olevan tila
+  // tarkistettiin pysäytysviivalla. Luvan saanut, joka ei enää ehtisi pysähtyä, jatkaa (varaus tehdään
+  // risteyksen ylittäessä, crossOver).
   const J = c.link.junction;
   if (J && c.route.length && c.passing !== J) {
-    const dist = c.link.len - c.s - STOP_BACK;
+    const L = c.link, sig = L.signals.find((g) => g.s > c.s && L.len - g.s < AREA);
+    const inside = !sig && (L.area || L.signals.some((g) => L.len - g.s < AREA));
+    const dist = (sig ? sig.s : L.len - STOP_BACK) - c.s;
     if (dist < APPROACH && dist < gap) {
-      if (mayEnter(c, J) && clearAhead(c)) {
+      if (mayEnter(c, J) && (inside || roomAhead(c, L, c.lane, sig ? sig.s : L.len, 0))) {
         if (dist < (c.v * c.v) / (2 * c.b) + 4) c.passing = J;
       } else {
         gap = Math.max(0.1, dist);
         vl = 0;
-        const g = J.group.get(c.link);
+        c.held = true;
+        const g = J.group.get(L);
         if (dist < 15 && J.waiting[g] === Infinity) J.waiting[g] = simTime; // jonon ensimmäinen odottaa
       }
     }
@@ -1269,12 +1606,14 @@ function leaderOf(c, list, k, t) {
     if (feeders) {
       for (const [F, lane] of feeders) {
         if (F === c.link && lane === c.lane) continue;
-        // Lähin, joka on liittymää lähempänä kuin tämä auto ja jatkaa samalle kaistalle (punaista
-        // odottava ei ole vuorossa).
+        // Lähin, joka on liittymää lähempänä kuin tämä auto ja jatkaa samalle kaistalle (valoissa tai
+        // liittymässä odottava ja sen takana jonottavat eivät ole vuorossa).
+        let held = -Infinity;
+        for (const o of F.cars[lane]) if (o.held) held = o.s;
         for (const o of F.cars[lane]) {
           const rem = F.len - o.s;
           if (rem >= dist || o.route[0] !== N || F.nextMap.get(N)[o.lane] !== j) continue;
-          if (F.signals.some((sig) => o.s < sig.s && redAt(sig, t))) continue;
+          if (o.s <= held) continue;
           const g = dist - rem - o.len;
           if (g < gap) { gap = g; vl = o.v; }
           break;
@@ -1601,11 +1940,61 @@ function trailerRest() {
   return s.geometry();
 }
 
-const CAPS = { car: 3000, van: 500, truck: 400, semi: 400 };
-const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+// Liikennevalo-opastin: tolppa ja kolmen lampun kotelo keltareunaisella taustalevyllä, lamput
+// liikennettä kohti (+y). Palava lamppu on oma mallinsa (pyöreä tai vasemmalle osoittava nuoli), jonka
+// väri tulee instanssista; LAMP_Z: punaisen, keltaisen ja vihreän korkeus (m).
+const LAMP_Z = [3.0, 2.7, 2.4];
+function signalHead() {
+  const s = new Shape(), black = col("#16181a"), off = col("#2c2e30");
+  s.box(-0.06, 0.06, -0.06, 0.06, 0, 3.3, col("#3a3d40"));
+  s.box(-0.33, 0.33, 0.06, 0.09, 2.08, 3.32, col("#e8b400"));
+  s.box(-0.29, 0.29, 0.09, 0.11, 2.12, 3.28, black);
+  s.box(-0.19, 0.19, 0.11, 0.33, 2.17, 3.23, black);
+  for (const z of LAMP_Z) s.cyl("y", 0, 0.34, z, 0.11, 0.03, off);
+  return s.geometry();
+}
 
-function instanced(geometry, cap, colored) {
-  const mesh = new THREE.InstancedMesh(geometry, material, cap);
+function lampRound() {
+  const s = new Shape();
+  s.cyl("y", 0, 0.355, 0, 0.115, 0.03, col("#ffffff"));
+  return s.geometry();
+}
+
+// Nuoli kuljettajan vasemmalle (+x, kun opastin on kuljettajaa kohti).
+function lampArrow() {
+  const s = new Shape(), w = col("#ffffff");
+  s.box(-0.1, 0.02, 0.34, 0.37, -0.025, 0.025, w);
+  for (let k = 0; k < 4; k++) {
+    const x = 0.02 + 0.025 * k, h = 0.085 - 0.02 * k;
+    s.box(x, x + 0.025, 0.34, 0.37, -h, h, w);
+  }
+  return s.geometry();
+}
+
+// Hehku: pyöreä, reunoja kohti häipyvä piste, joka näyttää valon tilan kauempaakin.
+function glowTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d"), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  r.addColorStop(0, "rgba(255, 255, 255, 1)");
+  r.addColorStop(0.3, "rgba(255, 255, 255, 0.85)");
+  r.addColorStop(1, "rgba(255, 255, 255, 0)");
+  g.fillStyle = r;
+  g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+const CAPS = { car: 3000, van: 500, truck: 400, semi: 400, signal: 600 };
+const material = new THREE.MeshLambertMaterial({ vertexColors: true });
+const LIGHT_COLORS = ["#35e05a", "#ffc61a", "#ff3b30"].map(col); // vihreä, keltainen, punainen
+// Opastimet ovat todellista hieman suurempia (SIGNAL_SCALE), jotta ne erottuvat kartalla, ja ne ovat
+// SIGNAL_SIDE m ajoradan reunan ulkopuolella. Hehku on GLOW_PX kuvapistettä.
+const SIGNAL_SCALE = 1.5, SIGNAL_SIDE = 0.8, GLOW_PX = 12;
+
+function instanced(geometry, cap, colored, mat = material) {
+  const mesh = new THREE.InstancedMesh(geometry, mat, cap);
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   mesh.frustumCulled = false;
   mesh.count = 0;
@@ -1627,8 +2016,22 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     tractorCab: instanced(truckCab(6.2), CAPS.semi, true), tractor: instanced(truckRest(6.2, false), CAPS.semi, false),
     trailer: instanced(trailerBody(), CAPS.semi, true), trailerRest: instanced(trailerRest(), CAPS.semi, false),
   };
+  const lampMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
+  const signals = {
+    head: instanced(signalHead(), CAPS.signal, false),
+    lamp: instanced(lampRound(), CAPS.signal, true, lampMaterial), arrow: instanced(lampArrow(), CAPS.signal, true, lampMaterial),
+  };
+  const glowPos = new Float32Array(CAPS.signal * 3), glowCol = new Float32Array(CAPS.signal * 3);
+  const glowGeometry = new THREE.BufferGeometry();
+  glowGeometry.setAttribute("position", new THREE.BufferAttribute(glowPos, 3).setUsage(THREE.DynamicDrawUsage));
+  glowGeometry.setAttribute("color", new THREE.BufferAttribute(glowCol, 3).setUsage(THREE.DynamicDrawUsage));
+  const glow = new THREE.Points(glowGeometry, new THREE.PointsMaterial({
+    map: glowTexture(), size: GLOW_PX, sizeAttenuation: false, vertexColors: true, transparent: true, depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  }));
+  glow.frustumCulled = false;
   const root = new THREE.Group();
-  root.add(...Object.values(meshes));
+  root.add(...Object.values(meshes), ...Object.values(signals), glow);
   root.visible = false;
 
   let visible = startVisible, active = false, unwatch = null, lamChanged = true, modelAt = 0, lastFrame = 0, acc = 0, busAt = 0;
@@ -1793,6 +2196,50 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     }
   }
 
+  // Liikennevalot: opastin pysäytysviivan kohdalla ajoradan oikeassa reunassa ja, jos risteysalueen läpi
+  // vasemmalle kääntyvillä on oma vaihe, nuoliopastin vasemmassa reunassa. Palava lamppu ja sen hehku
+  // valon tilan mukaan (keltainen YELLOW s vihreän jälkeen).
+  function drawSignals(ctx) {
+    for (const mesh of Object.values(signals)) mesh.count = 0;
+    const c0 = map.getCenter(), cx = (c0.lng - ORIGIN_LON) * M_LON, cy = (c0.lat - ORIGIN_LAT) * M_LAT, t = SIM_EPOCH + simTime;
+    let n = 0;
+    for (const G of signalGroups) {
+      for (const sig of G.sigs) {
+        const L = sig.L;
+        if (L.tunnel || !domain.has(L)) continue;
+        const z = heightOn(L, sig.s);
+        if (z == null) continue;
+        const [tx, ty] = tangentAt(L, sig.s), yaw = Math.atan2(tx, -ty), fx = -Math.sin(yaw), fy = Math.cos(yaw);
+        const lefts = sig.lefts.size > 0 && G.win.l[sig.axis][sig.side] != null;
+        for (let h = 0; h < (lefts ? 2 : 1); h++) {
+          posOn(L, sig.s, h ? laneLat(L, L.lanes - 1) - L.w / 2 - SIGNAL_SIDE : laneLat(L, 0) + L.w / 2 + SIGNAL_SIDE, tmp);
+          if ((tmp[0] - cx) ** 2 + (tmp[1] - cy) ** 2 > RADIUS * RADIUS) continue;
+          const lat = latOf(tmp[1]), k = ctx.cosC / Math.cos(lat * D2R), ks = k * SIGNAL_SCALE;
+          const wx = (mercX(lonOf(tmp[0])) - ctx.cmx) / ctx.sc, wy = -(mercY(lat) - ctx.cmy) / ctx.sc, wz = (z - ctx.centerElev + LIFT) * k;
+          const state = lightAt(sig, t, h === 1), lz = wz + LAMP_Z[2 - state] * ks, color = LIGHT_COLORS[state];
+          put(signals.head, null, wx, wy, wz, yaw, 0, ks);
+          put(h ? signals.arrow : signals.lamp, color, wx, wy, lz, yaw, 0, ks);
+          if (n < CAPS.signal) {
+            glowPos[3 * n] = wx + fx * 0.4 * ks;
+            glowPos[3 * n + 1] = wy + fy * 0.4 * ks;
+            glowPos[3 * n + 2] = lz;
+            glowCol[3 * n] = color.r;
+            glowCol[3 * n + 1] = color.g;
+            glowCol[3 * n + 2] = color.b;
+            n++;
+          }
+        }
+      }
+    }
+    for (const mesh of Object.values(signals)) {
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
+    glowGeometry.setDrawRange(0, n);
+    glowGeometry.attributes.position.needsUpdate = true;
+    glowGeometry.attributes.color.needsUpdate = true;
+  }
+
   function draw(_, ctx) {
     const on = visible && ctx.zoom >= MINZOOM && links.length > 0;
     setActive(on);
@@ -1827,6 +2274,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     }
     const t2 = performance.now();
     drawCars(ctx, acc);
+    drawSignals(ctx);
     const t3 = performance.now(), k = 0.1; // liukuva keskiarvo
     timing.korkeus += (t1 - t0 - timing.korkeus) * k;
     timing.simulointi += (t2 - t1 - timing.simulointi) * k;
