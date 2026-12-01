@@ -229,7 +229,7 @@ function loadNetwork(d) {
       i, kind, lanes, o0: o0 / 10, w: w / 10, limit, vmax: limit / 3.6, bridge: !!(flags & 1), tunnel: !!(flags & 2),
       roundabout: !!(flags & 4), kavl: null, heavy: null, junction: null, creditLocal: Math.random(),
       name: name >= 0 ? d.nimet[name] : null, a, b, x, y, s, nx, ny, n, len, box: [x0, y0, x1, y1],
-      next: [], prev: [], nextMap: new Map(), turns: null, dead: false, deadBox: null, signals: [], zip: null, area: false, areaOf: null, lots: null, pair: null,
+      next: [], prev: [], nextMap: new Map(), turns: null, dead: false, deadBox: null, deadLots: null, signals: [], zip: null, area: false, areaOf: null, lots: null, pair: null,
       cars: Array.from({ length: lanes }, () => []), target: null, lift: null, heightAt: 0, retryAt: 0,
       flow: 0, typical: 0, ratio: 1, speed: (limit / 3.6) * FREE, near: [], dirTo: null,
       inflow: 0, feedLanes: null, credit: Math.random(), lamV: null, lamW: 0,
@@ -405,15 +405,18 @@ function loadNetwork(d) {
       }
     }
   }
-  // Umpikujahaaran ulottuvuus (deadBox): ajoradat, joille siitä pääsee (verkon reunalla haara voi jatkua
-  // näkyvän alueen ulkopuolelle, jossa auto poistuu).
+  // Umpikujahaaran ulottuvuus (deadBox) ja pysäköintialueet (deadLots, myös paluusuunnan ajoradoilta):
+  // ajoradat, joille siitä pääsee (verkon reunalla haara voi jatkua näkyvän alueen ulkopuolelle, jossa
+  // auto poistuu).
   const branch = (L) => {
     if (!L.deadBox) {
       L.deadBox = L.box.slice();
+      L.deadLots = [...(L.lots ?? []), ...(L.pair?.lots ?? [])].map(([, lot]) => lot);
       for (const N of L.next) {
         if (N === L.pair || !N.dead) continue;
         const b = branch(N);
         L.deadBox = [Math.min(L.deadBox[0], b[0]), Math.min(L.deadBox[1], b[1]), Math.max(L.deadBox[2], b[2]), Math.max(L.deadBox[3], b[3])];
+        for (const lot of N.deadLots) if (!L.deadLots.includes(lot)) L.deadLots.push(lot);
       }
     }
     return L.deadBox;
@@ -1989,15 +1992,19 @@ function extendRoute(c) {
     // pakettiauto) umpikujassa voi pysäköidä; kääntöpaikan silmukkaa ennemmin palataan takaisin
     // tulosuuntaan. Kuorma-auto ja rekka ajavat näkyvälle alueelle ulottuvaan umpikujaan vasta, jos
     // muuta vaihtoehtoa ei ole, äskettäin ajettukaan: niiden U-käännös ei mahdu kadulle osumatta pihoihin
-    // ja rakennuksiin.
+    // ja rakennuksiin. Näkyvää umpikujaa (käännös näkyy, ja autot jonoutuvat sen päähän) ennemmin
+    // jatketaan ajoradalle, joka tulkitaan U-käännökseksi (esim. eritasoliittymän ramppi, kun auto ajoi
+    // 80 m:n sisällä vastakkaiseen suuntaan), mutta ei suoraan vastakkaiselle ajoradalle.
     const all = L.next.filter((N) => L.nextMap.get(N).some((j) => j >= 0));
-    const ok = all.filter((N) => !uTurn(c, N) && !leadsBack(c, N) && !(N.roundabout && ringTurn(c, N) > RING_MAX));
+    const ring = (N) => N.roundabout && ringTurn(c, N) > RING_MAX;
+    const ok = all.filter((N) => !uTurn(c, N) && !leadsBack(c, N) && !ring(N));
     const recent = (N) => c.seen?.get(N) > simTime - REVISIT, fresh = ok.filter((N) => !recent(N));
-    const park = (N) => c.type <= 1 && N.lots?.some(([, lot]) => lot.filled && lot.cars.includes(null));
+    const park = (N) => c.type <= 1 && N.deadLots.some((lot) => lot.filled && lot.cars.includes(null));
     const deadOk = (N) => (c.type <= 1 ? !boxInView(N.deadBox) || park(N) : !boxNearView(N.deadBox));
     const open = fresh.filter((N) => !N.dead || deadOk(N)), back = all.filter((N) => !recent(N));
     const thru = c.type > 1 ? ok.filter((N) => !N.dead || deadOk(N)) : [];
-    const cand = open.length ? open : thru.length ? thru : fresh.length ? fresh : back.length ? back : ok.length ? ok : all;
+    const around = back.filter((N) => N !== L.pair && (!N.dead || deadOk(N)) && !ring(N));
+    const cand = open.length ? open : thru.length ? thru : around.length ? around : fresh.length ? fresh : back.length ? back : ok.length ? ok : all;
     const exit = nodeOpen[L.b] && !c.stay ? Math.max(0, nodeIn[L.b] - nodeOut[L.b]) : 0;
     const N = cand.length ? pickWeighted([...cand, null], [...cand.map((n) => Math.max(n.flow, 1)), cand.length ? exit : 1]) : null;
     if (!N) { c.routeEnd = true; break; }

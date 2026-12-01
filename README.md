@@ -813,13 +813,19 @@ liikennettä on nyt tavalliseen verrattuna.
   näkyvälle alueelle ulottuvaan umpikujaan vain, jos muuta vaihtoehtoa ei ole (ennemmin äskettäin
   ajetulle ajoradalle), koska niiden käännös ei mahdu kadulle. Reittiä valitessaan auto ei palaa
   kahden minuutin sisällä ajamalleen ajoradalle (korttelin kierto), ei aja kokonaan näkyvän alueen
-  sisällä olevaan umpikujaan, ellei siellä ole vapaata pysäköintiruutua, ei käänny piilotetusti takaisin
-  (ajorata, jolta pääsee vain vastakkaiseen suuntaan, esim. erillisten ajoratojen välinen yhdyskatu)
-  eikä kierrä liikenneympyrää yli kolmea neljännestä, jos muuta vaihtoehtoa on; kääntöpaikan silmukkaa
-  ennemmin palataan tulosuuntaan, ja pysäköinnistä umpikujaan päin lähtevä lähtee alueen muulle
-  kytketylle ajoradalle. Näkyvällä alueella U-käännöksiä oli aiemmin 13–17 minuutissa (näistä 5–12
+  sisällä olevaan umpikujaan, ellei sen haarassa ole vapaata pysäköintiruutua, ei käänny piilotetusti
+  takaisin (ajorata, jolta pääsee vain vastakkaiseen suuntaan, esim. erillisten ajoratojen välinen
+  yhdyskatu) eikä kierrä liikenneympyrää yli kolmea neljännestä, jos muuta vaihtoehtoa on; kääntöpaikan
+  silmukkaa ennemmin palataan tulosuuntaan, ja pysäköinnistä umpikujaan päin lähtevä lähtee alueen
+  muulle kytketylle ajoradalle. Näkyvää umpikujaa ennemmin jatketaan kuitenkin U-käännökseksi
+  tulkitulle ajoradalle (ei suoraan vastakkaiselle): esimerkiksi Leppävaarassa Kehä I:n rampilta
+  Kersantinpolun kohdalla suoraan jatkava ramppi tulkittiin U-käännökseksi, koska auto oli ajanut
+  80 m:n sisällä Säterinkatua vastakkaiseen suuntaan, ja autot kääntyivät jonossa Kersantinpolun
+  26 m:n umpikujassa. Näkyvällä alueella U-käännöksiä oli aiemmin 13–17 minuutissa (näistä 5–12
   jonossa samassa umpikujassa) ja saman ajoradan alle kahdessa minuutissa uudelleen ajaneita 3–13
-  minuutissa (Tapiola, Sinikallio, Matinkylä); nyt U-käännöksiä on 2–4 ja uudelleenajoja 0–3. Jos
+  minuutissa (Tapiola, Sinikallio, Matinkylä). Reittikorjausten jälkeen U-käännöksiä oli 0,3–5,3
+  minuutissa (Leppävaarassa 4,5–4,8) ja tämän jälkeen 0–1,5, joista jonossa 0–0,3, ja
+  uudelleenajoja on 0–5,5 (Tapiola, Sinikallio, Matinkylä ja Leppävaara, kaksi ajoa kustakin). Jos
   kaista ei jatku reitille, reitti vaihdetaan suunnalle, johon kaista jatkuu, ja jumiin jäänyt saa
   uuden reitin. Pihoista ja
   katuverkosta näkyvälle alueelle tulevat lähtevät lähimmältä pysäköintialueelta, jolla on autoja
