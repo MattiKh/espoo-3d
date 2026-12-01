@@ -248,7 +248,7 @@ function loadNetwork(d) {
   // suuntaiset (0) ja muut (1). Vihreä jaetaan liikennemäärien mukaan (splitSignals); valoryhmässä,
   // jossa sivusuunnalla ei ole valoja (esim. pelkkä suojatie), pääsuunnalla on vihreää 65 %.
   const sigs = d.valot.map(([i, s, id]) => {
-    const L = links[i], sig = { L, s: s / 10, axis: 0, side: 0, group: null, moves: [], lefts: new Set() };
+    const L = links[i], sig = { L, s: s / 10, axis: 0, side: 0, group: null, moves: [], lefts: new Set(), hold: 0 };
     L.signals.push(sig);
     return { L, sig, id, p: posOn(L, s / 10, 0, [0, 0]), t: tangentAt(L, s / 10) };
   });
@@ -579,6 +579,7 @@ function lightAt(sig, t, left) {
     G.start = G.switchAt;
     G.cycle = G.nextCycle;
   }
+  if (sig.hold > t) return 2; // bussi seisoo valoissa (updateBusGhosts)
   const [a, b] = (left && G.win.l[sig.axis][sig.side]) || G.win.t[sig.axis][sig.side], f = (t - G.start) % G.cycle;
   return f >= a && f < b ? 0 : f >= b && f < b + YELLOW ? 1 : 2;
 }
@@ -1141,21 +1142,28 @@ function addBus(L, r, w, now) {
 // asteen päässä bussin suunnasta ja jonka kaistoilla bussi on (transit.js siirtää bussin menosuunnan
 // oikeanpuoleisimmalle kaistalle). Palauttaa [ajorata, matka alusta, osan indeksi] tai null.
 function matchBus(x, y, hx, hy) {
-  const turn = Math.cos(BUS_TURN * D2R);
-  let best = null, bestScore = Infinity;
+  let best = null;
   for (const L of domain) {
-    const [x0, y0, x1, y1] = L.box;
-    if (x < x0 - 15 || x > x1 + 15 || y < y0 - 15 || y > y1 + 15) continue;
-    for (let j = 0; j < L.n - 1; j++) {
-      const ax = L.x[j], ay = L.y[j], dx = L.x[j + 1] - ax, dy = L.y[j + 1] - ay, l = Math.hypot(dx, dy);
-      if (l < 0.01) continue;
-      const u = ((x - ax) * dx + (y - ay) * dy) / l, align = (dx * hx + dy * hy) / l;
-      if (u < -1 || u > l + 1 || align < turn) continue;
-      const lat = ((x - ax) * dy - (y - ay) * dx) / l; // oikealle menosuuntaan nähden
-      if (lat < L.o0 - (L.lanes - 1) * L.w - 2 || lat > L.o0 + L.w + 2) continue;
-      const score = Math.abs(lat - L.o0) + 10 * (1 - align);
-      if (score < bestScore) { bestScore = score; best = [L, L.s[j] + clamp(u, 0, l), j]; }
-    }
+    const m = busOn(L, x, y, hx, hy);
+    if (m && (!best || m[3] < best[3])) best = m;
+  }
+  return best;
+}
+
+// Bussin kohta ajoradalla L (matchBus): [ajorata, matka alusta, osan indeksi, poikkeama], tai null.
+function busOn(L, x, y, hx, hy) {
+  const [x0, y0, x1, y1] = L.box, turn = Math.cos(BUS_TURN * D2R);
+  if (x < x0 - 15 || x > x1 + 15 || y < y0 - 15 || y > y1 + 15) return null;
+  let best = null;
+  for (let j = 0; j < L.n - 1; j++) {
+    const ax = L.x[j], ay = L.y[j], dx = L.x[j + 1] - ax, dy = L.y[j + 1] - ay, l = Math.hypot(dx, dy);
+    if (l < 0.01) continue;
+    const u = ((x - ax) * dx + (y - ay) * dy) / l, align = (dx * hx + dy * hy) / l;
+    if (u < -1 || u > l + 1 || align < turn) continue;
+    const lat = ((x - ax) * dy - (y - ay) * dx) / l; // oikealle menosuuntaan nähden
+    if (lat < L.o0 - (L.lanes - 1) * L.w - 2 || lat > L.o0 + L.w + 2) continue;
+    const score = Math.abs(lat - L.o0) + 10 * (1 - align);
+    if (!best || score < best[3]) best = [L, L.s[j] + clamp(u, 0, l), j, score];
   }
   return best;
 }
@@ -1206,6 +1214,132 @@ function observeBuses(now) {
   busStats = { seen, used };
 }
 
+// ------------------------------------------------------------ bussit simuloinnissa
+
+// HSL:n bussit (transit.js:n piirtämä kohta, suunta ja nopeus) ovat simuloinnissa esteitä
+// oikeanpuoleisimmalla autokaistalla: mallinnetut autot jonoutuvat pysähtyneen bussin taakse,
+// seuraavat hidasta bussia ja ohittavat sen viereiseltä kaistalta. Pysäkillä (HFP:n pysäkki tai ovet
+// auki) bussi on pysäkkitaskussa, eikä bussikaistalla ajava ole muiden kaistalla, joten ne eivät
+// estä; risteyksen sisäisellä lyhyellä ajoradalla (alle INNER m) bussi vain varaa liittymän (kuten
+// crossOver). Bussin kohdalla kaistalla oleva auto siirtyy sen taakse (tai keulasta edelle).
+// Valojen edessä (enintään BUS_QUEUE m ennen pysäytysviivaa) pysäkin ulkopuolella seisova bussi
+// kertoo, että tulosuunnalla on punainen ja liikenne on paikallaan: valo pidetään punaisena (bussin
+// seistessä enintään BUS_HOLD s), joten bussin edessäkin autot pysähtyvät. Kun bussi lähtee,
+// valoryhmän kierto tahdistetaan niin, että tulosuunnan vihreä alkoi bussin lähtöhetkellä jonossa
+// edellä olevien lähtöviiveellä (BUS_START s jokaista BUS_CAR m:ä kohden ja reaktioaika). Pysäytys-
+// viivan punaista vastaan ohittava bussi siirtää kiertoa vähiten mahdollisen niin, että valo on
+// sille vihreä. Ryhmä tahdistetaan enintään SYNC_GAP s:n välein.
+const BUS_QUEUE = 80, BUS_HOLD = 120, BUS_START = 1.2, BUS_CAR = 7, BUS_LEN = 12, SYNC_GAP = 20;
+const ghosts = new Map(); // ajoneuvo → este
+
+function newGhost(v) {
+  return {
+    ghost: true, bus: v, id: nextId++, type: -1, len: BUS_LEN, a: 1, b: 2, T: 1.5, s0: 2, fac: 1, vmax: BUS_VMAX,
+    link: null, lane: 0, s: 0, v: 0, acc: 0, route: [], routeEnd: true, valid: null, lcFrom: 0, lcT: 1, lcCool: Infinity,
+    shift: 0, wants: -1, seek: 0, yieldTo: null, go: null, held: false, passing: null, trail: [], checkAt: Infinity,
+    stopT: 0, still: null, hold: null, holdD: 0, on: null, onS: 0,
+  };
+}
+
+// Este ajoradalle L kohtaan s (tai pois, jos L puuttuu). Samalla ajoradalla este ei peräänny
+// (sijainnin heilunta). Kohdalla oleva auto siirretään bussin taakse tai, jos sen keula on bussin
+// edellä, bussin eteen.
+function placeGhost(g, L, s, v) {
+  if (g.link) {
+    const list = g.link.cars[0], i = list.indexOf(g);
+    if (i >= 0) list.splice(i, 1);
+  }
+  if (L && L === g.link) s = Math.max(s, g.s - 0.5);
+  g.link = L;
+  if (!L) return;
+  g.s = s;
+  g.v = v;
+  const list = L.cars[0];
+  for (const c of list) {
+    if (c.s <= s - BUS_LEN - 0.3 || c.s - c.len >= s + 0.3) continue;
+    c.s = c.s > s ? s + c.len + 0.3 : s - BUS_LEN - 0.3;
+    c.v = Math.min(c.v, v);
+  }
+  list.sort((a, b) => a.s - b.s);
+  insertSorted(list, g);
+}
+
+// Valo, jonka jonossa bussi on: tämän tai suorimman seuraavan ajoradan pysäytysviiva enintään
+// BUS_QUEUE m edessä ([valo, matka] tai null).
+function signalAhead(L, s) {
+  for (const sig of L.signals) if (sig.s >= s - 1 && sig.s - s <= BUS_QUEUE && L.len - sig.s < AREA) return [sig, Math.max(0, sig.s - s)];
+  const N = L.ahead;
+  for (const sig of N?.signals ?? []) {
+    const d = L.len - s + sig.s;
+    if (d <= BUS_QUEUE && N.len - sig.s < AREA) return [sig, d];
+  }
+  return null;
+}
+
+// Valoryhmän kierron siirto (s) niin, että hetkellä t kierrossa ollaan kohdassa f; uusi jako vaihtuu
+// edelleen kierron alussa.
+function shiftCycle(G, t, f, now) {
+  let delta = (((t - G.start - f) % G.cycle) + G.cycle) % G.cycle;
+  if (delta > G.cycle / 2) delta -= G.cycle;
+  if (Math.abs(delta) < 2 || now - (G.syncAt ?? -Infinity) < SYNC_GAP) return;
+  G.start += delta;
+  G.syncAt = now;
+  if (G.next) G.switchAt = G.start + Math.ceil((now - G.start) / G.cycle) * G.cycle;
+}
+
+// Esteet ja valojen tahdistus piirretyistä busseista (piirtokerran alussa, t = simuloinnin aika).
+function updateBusGhosts(t) {
+  const live = new Set(), wall = Date.now(), [cx, cy] = domainRef, R = RADIUS + SIM_MARGIN;
+  for (const [v, S] of busSamples()) {
+    const last = S[S.length - 1];
+    if (v.x == null || !v.heading || wall - last.t > 30000 || Math.hypot(v.x - cx, v.y - cy) > R) continue;
+    let g = ghosts.get(v), m = null;
+    // Ensin edellinen ajorata ja sen jatkot (bussi liikkuu vähän piirtokertojen välillä).
+    for (const L of g?.on ? [g.on, ...g.on.next] : []) {
+      const c = busOn(L, v.x, v.y, v.heading[0], v.heading[1]);
+      if (c && (!m || c[3] < m[3])) m = c;
+    }
+    m ??= matchBus(v.x, v.y, v.heading[0], v.heading[1]);
+    if (!m) continue;
+    const [L, s] = m, speed = v.vx != null ? Math.hypot(v.vx, v.vy) : last.spd, atStop = last.stop || last.door;
+    if (!g) ghosts.set(v, (g = newGhost(v)));
+    live.add(v);
+    if (g.on && g.on !== L && g.on.junction) {
+      const J = g.on.junction, h = J.group.get(g.on);
+      J.res[h] = Math.max(J.res[h], simTime + (JUNCTION_SIZE + BUS_LEN) / Math.max(speed, 5));
+    }
+    placeGhost(g, atStop || L.busLane || L.len < INNER ? null : L, s, speed);
+    // Pysäytysviivan ohitus punaista vastaan.
+    if (g.on === L && speed > 3) {
+      for (const sig of L.signals) if (g.onS < sig.s && s >= sig.s && lightAt(sig, t, false) === 2) {
+        const [a, b] = sig.group.win.t[sig.axis][sig.side], f = (t - sig.group.start) % sig.group.cycle;
+        shiftCycle(sig.group, t, f > b ? b - 1 : a + 1, t);
+      }
+    }
+    g.on = L;
+    g.onS = s;
+    // Valojen edessä seisova bussi: punainen; lähtiessä vihreä alkoi.
+    if (speed < 0.5 && !atStop) g.still ??= t;
+    const queue = speed < 0.5 && !atStop && t - g.still <= BUS_HOLD ? signalAhead(L, s) : null;
+    if (queue) {
+      [g.hold, g.holdD] = queue;
+      g.hold.hold = t + 1.5;
+    } else if (g.hold && speed > 1.5) {
+      const sig = g.hold;
+      sig.hold = 0;
+      if (t - g.still >= 3) shiftCycle(sig.group, t - 1 - (g.holdD / BUS_CAR) * BUS_START, sig.group.win.t[sig.axis][sig.side][0], t);
+      g.hold = null;
+    }
+    if (speed >= 0.5 || atStop) g.still = null;
+  }
+  for (const [v, g] of ghosts) {
+    if (live.has(v)) continue;
+    placeGhost(g, null, 0, 0);
+    if (g.hold) g.hold.hold = 0;
+    ghosts.delete(v);
+  }
+}
+
 // ------------------------------------------------------------ simulointi
 
 let domain = new Set(), domainRef = null, entries = [], nextId = 1, simTime = 0, carCount = 0;
@@ -1222,7 +1356,7 @@ function updateDomain(cx, cy) {
   }
   for (const L of domain) {
     if (next.has(L)) continue;
-    for (const list of L.cars) { carCount -= list.length; list.length = 0; }
+    for (const list of L.cars) { carCount -= list.filter((c) => !c.ghost).length; list.length = 0; }
     L.target = null;
   }
   const added = [...next].filter((L) => !domain.has(L));
@@ -1812,7 +1946,9 @@ function step(dt) {
   for (const L of domain) {
     for (const list of L.cars) {
       for (let k = 0; k < list.length; k++) {
-        const c = list[k], [gap, vl] = leaderOf(c, list, k, t);
+        const c = list[k];
+        if (c.ghost) continue; // bussi (updateBusGhosts)
+        const [gap, vl] = leaderOf(c, list, k, t);
         c.acc = idm(c, desiredSpeed(c), gap, vl);
       }
     }
@@ -1822,6 +1958,7 @@ function step(dt) {
     for (const list of L.cars) {
       for (let k = list.length - 1; k >= 0; k--) {
         const c = list[k];
+        if (c.ghost) continue;
         const v = c.v + c.acc * dt;
         if (v < 0) { c.s += (c.v * c.v) / (-2 * c.acc || 1); c.v = 0; } else { c.s += ((c.v + v) / 2) * dt; c.v = v; }
         const lead = list[k + 1];
@@ -2051,6 +2188,8 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       unwatch?.();
       unwatch = null;
       for (const L of domain) { for (const list of L.cars) list.length = 0; L.target = null; }
+      for (const g of ghosts.values()) if (g.hold) g.hold.hold = 0;
+      ghosts.clear();
       domain = new Set();
       domainRef = null;
       entries = [];
@@ -2162,6 +2301,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       if (dx * dx + dy * dy > RADIUS * RADIUS) continue;
       for (const list of L.cars) {
         for (const c of list) {
+          if (c.ghost) continue; // bussi piirretään transit.js:ssä
           const ds = c.acc < 0 && c.v + c.acc * ahead < 0 ? (c.v * c.v) / (-2 * c.acc) : c.v * ahead + 0.5 * c.acc * ahead * ahead;
           const s = c.s + Math.max(0, ds), lcT = Math.min(1, c.lcT + ahead / LC_TIME);
           const lat = laneLat(L, c.lane) + c.lcFrom * (1 - smooth(lcT)) + c.shift * Math.exp(-Math.max(0, ds) / SHIFT_DECAY);
@@ -2264,6 +2404,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     }
     const t0 = performance.now();
     fillHeights(ctx, cx, cy);
+    updateBusGhosts(SIM_EPOCH + simTime);
     const t1 = performance.now();
     const dt = lastFrame ? Math.min((ctx.now - lastFrame) / 1000, MAX_STEPS * STEP) : 0;
     lastFrame = ctx.now;
@@ -2289,7 +2430,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     for (const L of domain) {
       for (const list of L.cars) {
         for (const c of list) {
-          if (!c.scr || now - c.scrAt > 400) continue;
+          if (c.ghost || !c.scr || now - c.scrAt > 400) continue;
           const d = (c.scr[0] - point.x) ** 2 + (c.scr[1] - point.y) ** 2;
           if (d < bestD) { bestD = d; best = c; }
         }
@@ -2366,7 +2507,8 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       const ms = Object.fromEntries(Object.entries(timing).map(([key, v]) => [key, +v.toFixed(2)]));
       return {
         autoja: carCount, ajoratoja: domain.size, tulijoita: entries.length, asemia: stationDirs.length,
-        busseja: busStats.seen, mittaavia: busStats.used, ms, ...summary,
+        busseja: busStats.seen, mittaavia: busStats.used, esteita: [...ghosts.values()].filter((g) => g.link).length,
+        valoissa: [...ghosts.values()].filter((g) => g.hold).length, ms, ...summary,
       };
     },
     // Vianetsintää varten (selaimen konsoli): ajoradat ja simuloitava alue.

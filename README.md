@@ -699,6 +699,19 @@ liikennettä on nyt tavalliseen verrattuna.
   w / (w + 6), kun w on havaintojen määrä noin sekunteina (enintään 20). Hitaasti jonossa ajava bussi
   hidastaa siten ajoradan autot jonon nopeuteen, ja vapaasti ajava bussi kumoaa kaukaisen pisteen
   ruuhkan. Käsittely vie noin 0,1–0,4 ms sekunnissa.
+- **Bussit simuloinnissa:** bussi (`transit.js`:n piirtämä kohta, suunta ja nopeus) on simuloinnissa
+  este oikeanpuoleisimmalla autokaistalla: mallinnetut autot jonoutuvat pysähtyneen bussin taakse,
+  seuraavat hidasta bussia ja ohittavat sen viereiseltä kaistalta. Pysäkillä (HFP:n pysäkki tai ovet
+  auki) bussi on pysäkkitaskussa, eikä bussikaistalla ajava ole muiden kaistalla, joten ne eivät
+  estä; risteyksen sisäisillä lyhyillä ajoradoilla bussi vain varaa liittymän. Bussin kohdalla
+  kaistalla oleva auto siirtyy sen taakse. Valojen edessä (enintään 80 m ennen pysäytysviivaa)
+  pysäkin ulkopuolella seisova bussi kertoo, että tulosuunnalla on punainen ja liikenne on
+  paikallaan: valo pidetään punaisena (enintään 2 minuuttia), joten bussin edessäkin autot
+  pysähtyvät. Kun bussi lähtee, valoryhmän kierto tahdistetaan niin, että tulosuunnan vihreä alkoi
+  bussin lähtöhetkellä jonossa edellä olevien lähtöviiveellä (1,2 s jokaista 7 m:ä kohden ja 1 s
+  reaktioaika). Pysäytysviivan ohi punaista vastaan ajava bussi siirtää kiertoa vähiten mahdollisen
+  niin, että valo on sille vihreä. Ryhmä tahdistetaan enintään 20 s:n välein. Mallin valot ovat siten
+  bussien kulkemissa risteyksissä todellisten valojen tahdissa, vaikka vihreän jako on arvio.
 - **Risteykset:** tasoristeyksessä tulijat jaetaan suuntaryhmiin: valoissa pääsuunnittain
   (pohjois–etelä ja itä–länsi), muualla etuajo-oikeutetut (liikenneympyrän kehä, muuten paras
   tieluokka) samaan ryhmään ja muut väistämään; samanarvoisessa risteyksessä ryhmät ovat
