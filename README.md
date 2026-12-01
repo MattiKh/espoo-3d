@@ -721,11 +721,20 @@ liikennettä on nyt tavalliseen verrattuna.
   kaistalla oleva auto siirtyy sen taakse. Valojen edessä (enintään 80 m ennen pysäytysviivaa)
   pysäkin ulkopuolella seisova bussi kertoo, että tulosuunnalla on punainen ja liikenne on
   paikallaan: valo pidetään punaisena (enintään 2 minuuttia), joten bussin edessäkin autot
-  pysähtyvät. Kun bussi lähtee, valoryhmän kierto tahdistetaan niin, että tulosuunnan vihreä alkoi
-  bussin lähtöhetkellä jonossa edellä olevien lähtöviiveellä (1,2 s jokaista 7 m:ä kohden ja 1 s
-  reaktioaika). Pysäytysviivan ohi punaista vastaan ajava bussi siirtää kiertoa vähiten mahdollisen
-  niin, että valo on sille vihreä. Ryhmä tahdistetaan enintään 20 s:n välein. Mallin valot ovat siten
-  bussien kulkemissa risteyksissä todellisten valojen tahdissa, vaikka vihreän jako on arvio.
+  pysähtyvät. Uusin HFP-näyte on piirrettyä bussia noin 2 s edellä (piirto on 2,3 s näytteiden
+  perässä), joten valot reagoivat ennen piirrettyä bussia: kun uusin näyte liikkuu (yli 1 m/s), valoissa
+  seissyt bussi saa vihreän ennen kuin piirretty lähtee, ja pysäytysviiva, jonka bussi on uusimman
+  näytteen mukaan jo ylittänyt tai jolle se on matkalla vähintään 4 m/s (enintään 2 s päässä), saa
+  vihreän ennen kuin piirretty bussi ehtii sille. Kiertoa siirretään vähiten mahdollisen niin, että
+  vihreää on jäljellä vähintään 4 s, ja ristikkäisen suunnan bussin vihreää ei katkaista. Kun bussi
+  lähtee, valoryhmän kierto tahdistetaan niin, että tulosuunnan vihreä alkoi bussin lähtöhetkellä
+  jonossa edellä olevien lähtöviiveellä (1,2 s jokaista 7 m:ä kohden ja 1 s reaktioaika), ja
+  pysäytysviivan ohi punaista vastaan ajava bussi siirtää kiertoa vähiten mahdollisen niin, että valo
+  on sille vihreä (nämä enintään 20 s:n välein). Mallin valot ovat siten bussien kulkemissa
+  risteyksissä todellisten valojen tahdissa, vaikka vihreän jako on arvio. Testissä (kolme aluetta,
+  pysähtyvät ja läpi ajavat bussit, piirto 2,3 s näytteiden perässä) piirretyistä busseista ylitti
+  pysäytysviivan vihreällä tai keltaisella aiemmin 79 % ja nyt 98 %, ja valoissa seissyt bussi sai
+  vihreän aiemmin 1,0 s piirretyn bussin lähdön jälkeen, nyt 0,6 s ennen (mediaani).
 - **Risteykset:** tasoristeyksessä tulijat jaetaan suuntaryhmiin: valoissa pääsuunnittain
   (pohjois–etelä ja itä–länsi), muualla etuajo-oikeutetut (liikenneympyrän kehä, muuten paras
   tieluokka) samaan ryhmään ja muut väistämään; samanarvoisessa risteyksessä ryhmät ovat

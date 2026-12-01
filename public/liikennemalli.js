@@ -1506,6 +1506,11 @@ function observeBuses(now) {
 // viivan punaista vastaan ohittava bussi siirtää kiertoa vähiten mahdollisen niin, että valo on
 // sille vihreä. Ryhmä tahdistetaan enintään SYNC_GAP s:n välein.
 const BUS_QUEUE = 80, BUS_HOLD = 120, BUS_START = 1.2, BUS_CAR = 7, BUS_LEN = 12, SYNC_GAP = 20;
+// Bussin etuoikeus valoissa: uusin HFP-näyte on piirrettyä bussia noin 2 s edellä (transit.js HFP_DELAY),
+// joten pysäytysviiva, jonka bussi on jo ylittänyt tai jolle se on matkalla vähintään BUS_COMMIT m/s
+// (enintään BUS_SOON s päässä), saa vihreän ennen kuin piirretty bussi ehtii sille; vihreää on silloin
+// jäljellä vähintään BUS_GREEN s. Valoissa seissyt bussi saa vihreän, kun uusin näyte liikkuu.
+const BUS_GREEN = 4, BUS_COMMIT = 4, BUS_SOON = 2, BUS_MOVE = 1;
 const ghosts = new Map(); // ajoneuvo → este
 
 function newGhost(v) {
@@ -1563,6 +1568,48 @@ function shiftCycle(G, t, f, now) {
   if (G.next) G.switchAt = G.start + Math.ceil((now - G.start) / G.cycle) * G.cycle;
 }
 
+// Valon vaihe hetkellä t ilman bussin pitoa ja jaon vaihtoa (lightAt): 0 vihreä, 1 keltainen, 2 punainen.
+function phaseAt(sig, t) {
+  const G = sig.group, [a, b] = G.win.t[sig.axis][sig.side], f = (((t - G.start) % G.cycle) + G.cycle) % G.cycle;
+  return f >= a && f < b ? 0 : f >= b && f < b + YELLOW ? 1 : 2;
+}
+
+// Vihreä bussin suunnalle hetkestä t vähintään BUS_GREEN s: kiertoa siirretään, jos valo ei muuten ole
+// silloin vihreä (vihreä alkaa heti tai jatkuu). Ristikkäisen suunnan bussin etuoikeus pidetään, kunnes
+// sen vihreä on käytetty.
+function greenFor(sig, t) {
+  const G = sig.group;
+  sig.hold = 0;
+  if (lightAt(sig, t, false) === 0 && phaseAt(sig, t + BUS_GREEN) === 0) return;
+  if (G.busUntil > t && G.busAxis !== sig.axis) return;
+  const [a, b] = G.win.t[sig.axis][sig.side], f = (((t - G.start) % G.cycle) + G.cycle) % G.cycle;
+  const target = f >= a && f < b ? Math.max(a + 0.2, b - BUS_GREEN) : a + 0.2;
+  let delta = (((t - G.start - target) % G.cycle) + G.cycle) % G.cycle;
+  if (delta > G.cycle / 2) delta -= G.cycle;
+  G.start += delta;
+  G.syncAt = t;
+  if (G.next) G.switchAt = G.start + Math.ceil((t - G.start) / G.cycle) * G.cycle;
+  G.busUntil = t + BUS_GREEN;
+  G.busAxis = sig.axis;
+}
+
+// Pysäytysviivat, jotka bussi uusimman näytteen (x, y) mukaan on jo ylittänyt piirretyn kohdan (L, s)
+// jälkeen tai joille se on matkalla (nopeus spd vähintään BUS_COMMIT, enintään BUS_SOON s): ajorata ja
+// sen kaksi seuraavaa (suorimmat).
+function signalsAhead(L, s, x, y, hx, hy, spd) {
+  let m = null;
+  for (const X of [L, ...L.next, ...(L.ahead?.next ?? [])]) {
+    const c = busOn(X, x, y, hx, hy);
+    if (c && (!m || c[3] < m[3])) m = c;
+  }
+  if (!m) return [];
+  const [L2, s2] = m, reach = spd >= BUS_COMMIT ? spd * BUS_SOON : 0, out = [];
+  const path = L2 === L ? [[L, s, s2 + reach]] : L.next.includes(L2) ? [[L, s, Infinity], [L2, -Infinity, s2 + reach]]
+    : L.ahead?.next.includes(L2) ? [[L, s, Infinity], [L.ahead, -Infinity, Infinity], [L2, -Infinity, s2 + reach]] : [];
+  for (const [X, from, to] of path) for (const sig of X.signals) if (sig.s > from && sig.s <= to) out.push(sig);
+  return out;
+}
+
 // Esteet ja valojen tahdistus piirretyistä busseista (piirtokerran alussa, t = simuloinnin aika).
 function updateBusGhosts(t) {
   const live = new Set(), wall = Date.now(), [cx, cy] = domainRef, R = RADIUS + SIM_MARGIN;
@@ -1594,10 +1641,16 @@ function updateBusGhosts(t) {
     }
     g.on = L;
     g.onS = s;
-    // Valojen edessä seisova bussi: punainen; lähtiessä vihreä alkoi.
+    // Uusin näyte: jo ylitetyt tai pian ylitettävät pysäytysviivat saavat vihreän.
+    const hdg = last.hdg != null ? [Math.sin(last.hdg * D2R), Math.cos(last.hdg * D2R)] : v.heading;
+    for (const sig of signalsAhead(L, s, last.x, last.y, hdg[0], hdg[1], last.spd ?? 0)) greenFor(sig, t);
+    // Valojen edessä seisova bussi: punainen, kunnes uusin näyte liikkuu (vihreä ennen piirretyn lähtöä).
     if (speed < 0.5 && !atStop) g.still ??= t;
     const queue = speed < 0.5 && !atStop && t - g.still <= BUS_HOLD ? signalAhead(L, s) : null;
-    if (queue) {
+    if (queue && (last.spd ?? 0) > BUS_MOVE && !last.stop && !last.door) {
+      greenFor(queue[0], t);
+      g.hold = null;
+    } else if (queue) {
       [g.hold, g.holdD] = queue;
       g.hold.hold = t + 1.5;
     } else if (g.hold && speed > 1.5) {
