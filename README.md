@@ -608,18 +608,20 @@ lähimmän mittauksen ja bussien mukaisen nopeuden; paneelissa näkyy autojen m�
 liikennettä on nyt tavalliseen verrattuna.
 
 - **Tieverkko** (`python3 scripts/build_data.py liikennemalli` → `public/data/liikennemalli.json`,
-  3,4 Mt, pakattuna noin 1,0 Mt): OpenStreetMapin ajotiet Espoossa suunnattuina ajoratoina (23 715):
+  3,2 Mt, pakattuna noin 0,9 Mt): OpenStreetMapin ajotiet Espoossa suunnattuina ajoratoina (23 689):
   moottori- ja kantatiet (`motorway`, `trunk`: Länsiväylä, Turunväylä, Kehät I–III, 566), niiden
   rampit (836), pää- ja kokoojakadut (`primary`, `secondary`, 4 351), muut kadut (`tertiary`,
-  `unclassified`, 5 720) ja asuntokadut (`residential`, `living_street`, 12 242) kaistamäärineen
+  `unclassified`, 5 718) ja asuntokadut (`residential`, `living_street`, 12 218) kaistamäärineen
   (kaduilla oletuksena yksi kumpaankin suuntaan), kaistan leveyksineen, nopeusrajoituksineen
   (oletus luokan mukaan, esim. asuntokatu 30 km/h), siltoineen ja liikenneympyröineen (613).
   Huoltotiet ja ajoneuvoilta kielletyt eivät ole mukana. Bussikaista (`bus:lanes`, `psv:lanes`,
   `lanes:bus`, `lanes:psv`, `busway=lane`; kaistakohtainen tieto ratkaisee) ei ole muun liikenteen
   kaista: OSM:n kaistamäärästä vähennetään ajoradan oikean reunan bussikaistat, ja 82 bussikaistallista
   ajorataa merkitään. Väylät katkaistaan solmuihin, joissa ne yhtyvät muihin
-  ajoteihin. Liittymissä kaistat kytketään säännöillä: pääväylän kaistat jatkuvat vasemmasta
-  reunasta kohdistettuina, joten oikealle lisätty kiihdytys- tai hidastuskaista alkaa ja päättyy
+  ajoteihin. Umpikujan pää siirretään taaksepäin (32 umpikujaa, keskimäärin 7 m), jos henkilö- tai
+  pakettiauton U-käännös osuisi siinä rakennukseen, ja alle 10 m:n umpikujan pätkä, jossa käännös ei
+  mahdu (esim. kadun pää pihatien liittymän jälkeen), jätetään pois (13). Liittymissä kaistat
+  kytketään säännöillä: pääväylän kaistat jatkuvat vasemmasta reunasta kohdistettuina, joten oikealle lisätty kiihdytys- tai hidastuskaista alkaa ja päättyy
   oikealla; oikealle erkaneva ramppi saa tulijan oikeanpuoleisimmat kaistat ja oikealta liittyvä
   ramppi lähtijän oikeanpuoleisimmat (tien puoli katsotaan 25 metrin päästä solmusta). Pääsuunta
   säilyttää kaistansa, vaikka vasemmalle erkanevalla tai liittyvällä olisi yhtä monta kaistaa kuin
@@ -648,12 +650,17 @@ liikennettä on nyt tavalliseen verrattuna.
   jos vasemmanpuoleisimman kaistan vieressä on muuta kuin tietä (149 valolla). Bussipysäkit (OSM `highway=bus_stop`, 1 830) kytketään
   ajoradalle, jonka oikealla puolella pysäkki on enintään 25 m:n päässä oikeanpuoleisimman kaistan
   reunasta, joten kaksisuuntaisen kadun pysäkki kuuluu vain sen suunnan ajoradalle. Pysäköintialueet
-  (OSM `amenity=parking`, ei pysäköintilaitoksia eikä ajoneuvoilta kiellettyjä; 7 952, joista 3 823
-  kadun varrella) saavat ruudut (46 430, enintään 16 aluetta kohden): autot rinnakkain riveissä alueen
+  (OSM `amenity=parking`, ei pysäköintilaitoksia eikä ajoneuvoilta kiellettyjä; 7 952, joista 3 300
+  kadun varrella) saavat ruudut (36 302, enintään 16 aluetta kohden): autot rinnakkain riveissä alueen
   reunojen pääsuuntaan, kapealla kadunvarsialueella peräkkäin, eivätkä ruudut ole teillä (myös alueen
-  ajoväylät) tai rakennuksissa. Alue kytketään enintään neljään lähimpään kadun ajorataan, jonka
-  keskilinja on enintään 40 m:n päässä sen reunasta. Espoon liikennemäärä (arkivuorokausiliikenne viimeisimmältä
-  laskentavuodelta, WFS `GIS:Autoliikennemaarat`) kytketään 9 177 ajoradalle: lähin samansuuntainen
+  ajoväylät) tai rakennuksissa. Alue kytketään enintään neljään lähimpään kadun ajorataan (ei siltaan
+  eikä tunneliin), jonka keskilinja on enintään 40 m:n päässä sen reunasta. Pysäköinti- ja lähtöliike
+  (ks. Näkymässä autot eivät katoa) ei saa viedä auton pohjaa (4,8 × 2,1 m) rakennuksen päälle:
+  kytkentä jää pois, jos alle puoleen alueen ruuduista pääsee siltä, ja ruutu, johon ei pääse
+  jokaiselta jäljelle jääneeltä kytkennältä (pois 2 533 kytkentää ja 10 109 ruutua). Rakennus on
+  mukana, jos sen rajaava suorakulmio on alueen lähellä; aiemmin ratkaisi ensimmäinen kärkipiste,
+  jolloin esim. Matinkylän Puntaritie 2 puuttui. Espoon liikennemäärä (arkivuorokausiliikenne viimeisimmältä
+  laskentavuodelta, WFS `GIS:Autoliikennemaarat`) kytketään 9 175 ajoradalle: lähin samansuuntainen
   osuus enintään 20 m:n päässä kolmen kohdan enemmistöllä; jos osuudelle kytkeytyy ajoratoja
   molempiin suuntiin, kumpikin saa puolet.
 - **LAM-pisteet ja tavallinen liikenne:** pääteiden LAM-asemat (34, joista 33:lla on historiaa; mukana
@@ -801,7 +808,10 @@ liikennettä on nyt tavalliseen verrattuna.
 - **Näkymässä autot eivät katoa:** näkyvällä alueella (1,15 km keskipisteestä) reittinsä päättävä
   henkilö- tai pakettiauto pysäköi reitin varrella (enintään 300 m) olevan pysäköintialueen vapaaseen
   ruutuun, ja muiden reitti jatkuu katuverkkoon poistumatta, kunnes ne ovat alueen ulkopuolella.
-  Umpikujan päässä auto kääntyy takaisin vastakkaiselle ajoradalle. Reittiä valitessaan auto ei palaa
+  Umpikujan päässä auto kääntyy takaisin vastakkaiselle ajoradalle (kohdassa, jossa käännös ei osu
+  rakennuksiin, ks. Tieverkko), ja tunnelissa kääntyvää ei piirretä. Kuorma-auto ja rekka ajavat
+  näkyvälle alueelle ulottuvaan umpikujaan vain, jos muuta vaihtoehtoa ei ole (ennemmin äskettäin
+  ajetulle ajoradalle), koska niiden käännös ei mahdu kadulle. Reittiä valitessaan auto ei palaa
   kahden minuutin sisällä ajamalleen ajoradalle (korttelin kierto), ei aja kokonaan näkyvän alueen
   sisällä olevaan umpikujaan, ellei siellä ole vapaata pysäköintiruutua, ei käänny piilotetusti takaisin
   (ajorata, jolta pääsee vain vastakkaiseen suuntaan, esim. erillisten ajoratojen välinen yhdyskatu)
@@ -815,8 +825,12 @@ liikennettä on nyt tavalliseen verrattuna.
   katuverkosta näkyvälle alueelle tulevat lähtevät lähimmältä pysäköintialueelta, jolla on autoja
   (enintään 300 m), eivätkä ilmesty tyhjästä. Pysäköintialue täytetään osittain (30–70 %), kun se tulee
   simuloitavalle alueelle. Ruutuun ajetaan ajoradalta käyrää pitkin ruudun eteen ja siitä suoraan,
-  ruudusta peruutetaan kääntyen ja ajetaan ajoradalle. Tapiolan simuloinnissa näkyvällä alueella katosi
-  aiemmin noin 36 autoa ja ilmestyi 31 minuutissa; nyt pysäköi noin 26 ja lähtee pysäköinnistä 31
+  ruudusta peruutetaan kääntyen ja ajetaan ajoradalle. Liike ei vie autoa rakennuksen päälle (ks.
+  Tieverkko): piirrettyjen autojen pohja leikkasi rakennuksen pohjaa aiemmin 290–690 (Tapiola),
+  1 400–1 600 (Leppävaara) ja 4 900–7 800 (Matinkylä) kuvassa kahdessa minuutissa, lähes aina
+  pysäköinti- tai lähtöliikkeessä; nyt ei yhdessäkään, paitsi Merituulentien tunnelin suulla
+  Tapiolassa, jossa jonottavan auton perä on vielä tunnelissa rakennuksen alla. Tapiolan
+  simuloinnissa näkyvällä alueella katosi aiemmin noin 36 autoa ja ilmestyi 31 minuutissa; nyt pysäköi noin 26 ja lähtee pysäköinnistä 31
   minuutissa, ja katoavia on noin 3 (ajoradat, joilla verkko päättyy ilman jatkoa, esim.
   pysäköintilaitokseen). Pysäköidyt autot piirretään 700 m:n päähän.
 - **Piirto:** autot ovat yksinkertaisia malleja (henkilö- ja pakettiautot värikkäinä, kuorma-autot

@@ -2472,6 +2472,8 @@ TRAFFIC_BUS_STOP_REACH = 25.0  # m: bussipysäkki kytketään ajorataan, jonka o
 TRAFFIC_PARK_REACH = 40.0  # m: pysäköintialue kytketään kadun ajoradoille, jotka ovat näin lähellä sen reunaa
 TRAFFIC_PARK_LINKS = 4  # kytkentöjä enintään pysäköintialuetta kohden (lähimmät ajoradat)
 TRAFFIC_PARK_SLOTS = 16  # ruutuja enintään pysäköintialuetta kohden
+PARK_AISLE = 5.0  # m: pysäköintiliikkeessä ruudun edessä oleva kohta (liikennemalli.js)
+TRAFFIC_TURN_PULL = 20  # m: umpikujan U-käännöksen kohta siirtyy rakennuksen vuoksi enintään näin paljon taaksepäin
 LAM_API = "https://tie.digitraffic.fi/api/tms/v1"
 LAM_DAYS = 21  # päivää historiaa: kolme viikkoa, eli jokaista viikonpäivää kolme
 LAM_REACH = 40.0  # m: asema kytketään enintään näin kaukana olevaan ajorataan
@@ -3068,10 +3070,11 @@ def lot_slots(rings, obst, limit):
 def traffic_parking(links, ways):
     """Pysäköintialueet (OSM amenity=parking; pysäköintilaitokset ja ajoneuvoilta kielletyt eivät)
     ruutuineen (lot_slots) ja kytkentöineen katujen ajoratoihin: alue kytketään enintään
-    TRAFFIC_PARK_LINKS lähimpään kadun (luokka vähintään 2) ajorataan, joiden keskilinja on enintään
-    TRAFFIC_PARK_REACH metrin päässä sen reunasta, kohtaan, jota alueen reuna on lähimpänä. Ruudut
-    eivät ole teillä (myös alueen ajoväylät) eivätkä rakennuksissa. Palauttaa (ruudut alueittain,
-    kytkennät [[ajorata, matka alusta (m), alue], ...])."""
+    TRAFFIC_PARK_LINKS lähimpään kadun (luokka vähintään 2, ei silta eikä tunneli) ajorataan, joiden
+    keskilinja on enintään TRAFFIC_PARK_REACH metrin päässä sen reunasta, kohtaan, jota alueen reuna on
+    lähimpänä. Ruudut eivät ole teillä (myös alueen ajoväylät) eivätkä rakennuksissa, eikä kytketyltä
+    ajoradalta ruutuun ajava pysäköintiliike vie autoa rakennuksen päälle (maneuver_clear). Palauttaa
+    (ruudut alueittain, kytkennät [[ajorata, matka alusta (m), alue], ...])."""
     w, s, e, n = ESPOO_LONLAT
     query = (f'[out:json][timeout:300];(way["amenity"="parking"]({s},{w},{n},{e});'
              f'relation["amenity"="parking"]({s},{w},{n},{e}););out tags geom;')
@@ -3094,7 +3097,7 @@ def traffic_parking(links, ways):
     reach = TRAFFIC_PARK_REACH
     grid = collections.defaultdict(list)
     for k, l in enumerate(links):
-        if l["luokka"] < 2:
+        if l["luokka"] < 2 or l["liput"] & 3:
             continue
         acc = 0.0
         for (ax, ay), (bx, by) in zip(l["pts"], l["pts"][1:]):
@@ -3131,23 +3134,194 @@ def traffic_parking(links, ways):
         if half is not None and "highway" in tags:
             for (ax, ay), (bx, by) in zip(pts, pts[1:]):
                 obst.add_seg(ax, ay, bx, by, half + CAR_R + 0.3)
-    cells = {(int(p[0] // 100), int(p[1] // 100)) for rings, _ in attached for p in rings[0]}
-    with open(os.path.join(OUT, "rakennukset.geojson"), encoding="utf-8") as fh:
-        for f in json.load(fh)["features"]:
-            for poly in geom_polygons(f["geometry"]):
-                x, y = local_xy(*poly[0][0])
-                if (int(x // 100), int(y // 100)) in cells:
-                    obst.add_building([[local_xy(*p) for p in ring] for ring in poly])
-    lots, joins = [], []
+    # Rakennukset alueiden ja niiden kytkentöjen lähellä.
+    cells, m = set(), TRAFFIC_PARK_REACH + 10
+    for rings, _ in attached:
+        xs, ys = [p[0] for p in rings[0]], [p[1] for p in rings[0]]
+        cells |= box_cells(min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m)
+    add_buildings_near(obst, cells)
+    lots, joins, cut = [], [], collections.Counter()
     for rings, near in attached:
         slots = lot_slots(rings, obst, TRAFFIC_PARK_SLOTS)
         if not slots:
             continue
+        # Kytkentä kelpaa, jos vähintään puoleen ruuduista pääsee rakennusten läpi ajamatta; ruudut, joihin
+        # pääsee kaikilta kelpaavilta kytkennöiltä.
+        ok = []
         for k, (_, at) in near:
+            reach = [maneuver_clear(obst, links[k], at, car) for car in slots]
+            if sum(reach) * 2 >= len(slots):
+                ok.append((k, at, reach))
+            else:
+                cut["kytkentä"] += 1
+        keep = [i for i in range(len(slots)) if ok and all(r[i] for _, _, r in ok)]
+        cut["ruutu"] += len(slots) - len(keep)
+        if not keep:
+            continue
+        for k, at, _ in ok:
             joins.append([k, at, len(lots)])
-        lots.append(slots)
-    log(f"  pysäköintialueita {len(areas)}, kadun varrella ruutuineen {len(lots)}, ruutuja {sum(map(len, lots))}")
+        lots.append([slots[i] for i in keep])
+    log(f"  pysäköintialueita {len(areas)}, kadun varrella ruutuineen {len(lots)}, ruutuja {sum(map(len, lots))} "
+        f"(rakennuksen läpi kulkevan pysäköintiliikkeen vuoksi pois {cut['kytkentä']} kytkentää ja {cut['ruutu']} ruutua)")
     return lots, sorted(joins)
+
+
+def maneuver_clear(obst, l, at, car):
+    """Kulkeeko pysäköintiliike ajoradalta l (kohta at, oikeanpuoleisin kaista) ruutuun car ja takaisin
+    rakennusten ulkopuolella koko auton pohjalla (CAR_HALF; liikennemalli.js:n startPark ja startUnpark:
+    kaari ajoradalta ruudun eteen PARK_AISLE m ja siitä suoraan ruutuun; pysäköivä kääntyy noin 3 m ennen
+    kytkentäkohtaa, ja lähtijä peruuttaa ruudun eteen kääntyen kohti ajorataa)."""
+    sx, sy, hx, hy = car
+    qx, qy = sx - hx * PARK_AISLE, sy - hy * PARK_AISLE
+    length = sum(math.hypot(bx - ax, by - ay) for (ax, ay), (bx, by) in zip(l["pts"], l["pts"][1:]))
+    # Asennot (keskipiste ja suunta): ruutuun suoraan eteenpäin, ja kaaret ajoradalta ja ajoradalle.
+    poses = [(qx + (sx - qx) * u / 10, qy + (sy - qy) * u / 10, hx, hy) for u in range(11)]
+    for s_r, leave in ((at - 3.3, False), (min(max(at, min(2.3, length / 2)), max(length - 2.4, length / 2)), True)):
+        x, y, tx, ty = polyline_frame(l["pts"], s_r)
+        rx, ry = x + ty * l["o0"], y - tx * l["o0"]
+        d = math.hypot(qx - rx, qy - ry) or 1.0
+        k = d / 3
+        if leave:
+            ux, uy = (rx - qx) / d, (ry - qy) / d
+            a0 = math.atan2(hx, hy)
+            da = (math.atan2(ux, uy) - a0 + math.pi) % (2 * math.pi) - math.pi
+            poses += [(sx + (qx - sx) * u / 10, sy + (qy - sy) * u / 10, math.sin(a0 + da * u / 10), math.cos(a0 + da * u / 10))
+                      for u in range(11)]
+            ctrl = [(qx, qy), (qx + ux * k, qy + uy * k), (rx - tx * k, ry - ty * k), (rx, ry)]
+        else:
+            ctrl = [(rx, ry), (rx + tx * k, ry + ty * k), (qx - hx * k, qy - hy * k), (qx, qy)]
+        (x0, y0), (x1, y1), (x2, y2), (x3, y3) = ctrl
+        n = int(d) + 4
+        for i in range(n + 1):
+            u = i / n
+            v = 1 - u
+            dx = 3 * v * v * (x1 - x0) + 6 * v * u * (x2 - x1) + 3 * u * u * (x3 - x2)
+            dy = 3 * v * v * (y1 - y0) + 6 * v * u * (y2 - y1) + 3 * u * u * (y3 - y2)
+            ln = math.hypot(dx, dy) or 1.0
+            poses.append((v ** 3 * x0 + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u ** 3 * x3,
+                          v ** 3 * y0 + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u ** 3 * y3, dx / ln, dy / ln))
+    return not any(obst.car_in_building(*p, *CAR_HALF) for p in poses)
+
+
+def box_cells(x0, y0, x1, y1):
+    """Suorakulmion 100 m:n ruudut."""
+    return {(gx, gy) for gx in range(int(x0 // 100), int(x1 // 100) + 1) for gy in range(int(y0 // 100), int(y1 // 100) + 1)}
+
+
+def add_buildings_near(obst, cells, added=None):
+    """Rakennukset (rakennukset.geojson) esteiksi, jos niiden rajaava suorakulmio osuu 100 m:n ruutuihin
+    cells (ison rakennuksen ensimmäinen kärkipiste voi olla kaukana). added: jo lisätyt (kohde, osa), joita
+    ei lisätä uudelleen (täydennetään)."""
+    with open(os.path.join(OUT, "rakennukset.geojson"), encoding="utf-8") as fh:
+        for i, f in enumerate(json.load(fh)["features"]):
+            for j, poly in enumerate(geom_polygons(f["geometry"])):
+                if added is not None and (i, j) in added:
+                    continue
+                rings = [[local_xy(*p) for p in ring] for ring in poly]
+                xs, ys = [p[0] for p in rings[0]], [p[1] for p in rings[0]]
+                if not cells.isdisjoint(box_cells(min(xs), min(ys), max(xs), max(ys))):
+                    obst.add_building(rings)
+                    if added is not None:
+                        added.add((i, j))
+
+
+def traffic_dead_ends(links):
+    """Umpikujan pää (solmu, johon tulee vain ajorata ja josta lähtee vain sen pari) siirretään taaksepäin
+    lähimpään kohtaan, jossa liikennemalli.js:n U-käännös (startTurn: kaari oikeanpuoleisimmalta kaistalta
+    vastakkaisen ajoradan oikeanpuoleisimmalle kaistalle) mahtuu rakennusten ohi henkilö- ja pakettiautolla:
+    ajorata lyhenee lopusta ja pari alusta, enintään TRAFFIC_TURN_PULL m ja niin, että ajoradasta jää
+    vähintään 6 m. Lyhyt (alle 10 m) umpikujan pätkä, jossa käännös ei mahdu (esim. kadun pää pihatien
+    liittymän jälkeen), poistetaan, jolloin edellisestä ajoradasta tulee umpikuja."""
+    obst, added = SlotObstacles(), set()
+
+    def clear(L, P, length, pull):
+        for car_len in (4.2, 4.9, 5.3):
+            ax, ay, tax, tay = polyline_frame(L["pts"], max(0.0, length - car_len / 2 - pull))
+            bx, by, nx, ny = polyline_frame(P["pts"], car_len / 2 + 1 + pull)
+            _, _, tbx, tby = polyline_frame(P["pts"], pull)
+            ax, ay, bx, by = ax + tay * L["o0"], ay - tax * L["o0"], bx + ny * P["o0"], by - nx * P["o0"]
+            k = max(2.0, 0.6 * math.hypot(bx - ax, by - ay))
+            x0, y0, x1, y1, x2, y2, x3, y3 = ax, ay, ax + tax * k, ay + tay * k, bx - tbx * k, by - tby * k, bx, by
+            for i in range(41):
+                u = i / 40
+                v = 1 - u
+                dx = 3 * v * v * (x1 - x0) + 6 * v * u * (x2 - x1) + 3 * u * u * (x3 - x2)
+                dy = 3 * v * v * (y1 - y0) + 6 * v * u * (y2 - y1) + 3 * u * u * (y3 - y2)
+                ln = math.hypot(dx, dy) or 1.0
+                if obst.car_in_building(v ** 3 * x0 + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u ** 3 * x3,
+                                        v ** 3 * y0 + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u ** 3 * y3,
+                                        dx / ln, dy / ln, car_len / 2, CAR_HALF[1]):
+                    return False
+        return True
+
+    moved, dropped = [], 0
+    for _ in range(3):
+        ins, outs = collections.defaultdict(list), collections.defaultdict(list)
+        for k, l in enumerate(links):
+            outs[l["ids"][0]].append(k)
+            ins[l["ids"][-1]].append(k)
+        dead = [(k, l["pari"]) for k, l in enumerate(links)
+                if l["pari"] is not None and ins[l["ids"][-1]] == [k] and outs[l["ids"][-1]] == [l["pari"]]]
+        ends = [links[k]["pts"][-1] for k, _ in dead]
+        add_buildings_near(obst, set().union(*(box_cells(x - 40, y - 40, x + 40, y + 40) for x, y in ends)), added)
+        stuck, drop = 0, set()
+        for k, p in dead:
+            L, P = links[k], links[p]
+            length = sum(math.hypot(bx - ax, by - ay) for (ax, ay), (bx, by) in zip(L["pts"], L["pts"][1:]))
+            pull = next((d for d in range(TRAFFIC_TURN_PULL + 1) if d <= length - 6 and clear(L, P, length, d)), None)
+            if pull is None and length < 10:
+                drop |= {k, p}
+            elif pull is None:
+                stuck += 1
+            elif pull:
+                # Loppu (ja parin alku) katkaistaan; solmun tunnus säilyy, joten kytkennät pysyvät.
+                L["pts"], L["ids"] = polyline_cut(L["pts"], L["ids"], length - pull, True)
+                P["pts"], P["ids"] = polyline_cut(P["pts"], P["ids"], pull, False)
+                moved.append(pull)
+        if not drop:
+            break
+        dropped += len(drop) // 2
+        keep = [k for k in range(len(links)) if k not in drop]
+        index = {k: i for i, k in enumerate(keep)}
+        links[:] = [links[k] for k in keep]
+        for l in links:
+            if l["pari"] is not None:
+                l["pari"] = index[l["pari"]]
+    log(f"  umpikujia {len(dead)}: U-käännöksen kohta siirretty rakennuksen vuoksi {len(moved)} "
+        f"(keskimäärin {sum(moved) / max(1, len(moved)):.0f} m), lyhyitä pätkiä pois {dropped}, ei mahdu {stuck}")
+
+
+def polyline_cut(pts, ids, s, keep_start):
+    """Murtoviiva (pisteet ja solmujen tunnukset) katkaistuna matkan s kohdalta: alku (keep_start) tai
+    loppu. Katkaisukohta saa poistettavan pään solmun tunnuksen."""
+    acc, j = 0.0, len(pts) - 1
+    for i, ((ax, ay), (bx, by)) in enumerate(zip(pts, pts[1:])):
+        acc += math.hypot(bx - ax, by - ay)
+        if acc > s + 1e-6:
+            j = i + 1  # pisteitä ennen katkaisukohtaa
+            break
+    cut = polyline_frame(pts, s)[:2]
+    if keep_start:
+        if j > 1 and math.hypot(cut[0] - pts[j - 1][0], cut[1] - pts[j - 1][1]) < 0.05:
+            j -= 1
+        return pts[:j] + [cut], ids[:j] + [ids[-1]]
+    if j < len(pts) - 1 and math.hypot(cut[0] - pts[j][0], cut[1] - pts[j][1]) < 0.05:
+        j += 1
+    return [cut] + pts[j:], [ids[0]] + ids[j:]
+
+
+def polyline_frame(pts, s):
+    """Kohta murtoviivalla matkan s päässä (rajattuna) ja sen suunta: (x, y, tx, ty)."""
+    acc = 0.0
+    for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+        ln = math.hypot(bx - ax, by - ay)
+        if ln and (s <= acc + ln or (bx, by) == pts[-1]):
+            t = max(0.0, min(1.0, (s - acc) / ln))
+            return ax + (bx - ax) * t, ay + (by - ay) * t, (bx - ax) / ln, (by - ay) / ln
+        acc += ln
+    (ax, ay), (bx, by) = pts[-2], pts[-1]
+    ln = math.hypot(bx - ax, by - ay) or 1.0
+    return bx, by, (bx - ax) / ln, (by - ay) / ln
 
 
 def traffic_bus_stops(links):
@@ -3395,6 +3569,7 @@ def build_traffic_model():
     tien alusta (dm), alue]]}: pysäköintialueiden ruudut ja kytkennät katujen ajoratoihin (traffic_parking)."""
     log("liikennemalli (OpenStreetMap, LAM-pisteet, Espoon liikennemäärät)")
     links, where, junctions, signals = traffic_network()
+    traffic_dead_ends(links)
     node_index = {}
     ins, outs = collections.defaultdict(list), collections.defaultdict(list)
     for k, l in enumerate(links):
@@ -5628,6 +5803,7 @@ class SlotObstacles:
         self.segs = collections.defaultdict(list)
         self.buildings = collections.defaultdict(list)
         self.rings = []
+        self.boxes = []
         self.cars = collections.defaultdict(list)
 
     @staticmethod
@@ -5644,6 +5820,7 @@ class SlotObstacles:
         for c in self.cells(min(xs), min(ys), max(xs), max(ys)):
             self.buildings[c].append(len(self.rings))
         self.rings.append(rings)
+        self.boxes.append((min(xs), min(ys), max(xs), max(ys)))
         for ring in rings:
             for (ax, ay), (bx, by) in zip(ring, ring[1:]):
                 self.add_seg(ax, ay, bx, by, CAR_R + 0.25)
@@ -5651,6 +5828,24 @@ class SlotObstacles:
     def in_building(self, x, y):
         return any(point_in_polygon(x, y, self.rings[i])
                    for i in self.buildings.get((math.floor(x / SLOT_CELL), math.floor(y / SLOT_CELL)), ()))
+
+    def car_in_building(self, x, y, fx, fy, hl, hw):
+        """Osuuko auton pohja (keskipiste, suunta, puolikas pituus ja leveys) rakennukseen: pohjan reunan
+        tai keskilinjan kohta on rakennuksessa, tai rakennuksen kärkipiste on pohjalla."""
+        r = hl + hw
+        near = {i for c in self.cells(x - r, y - r, x + r, y + r) for i in self.buildings.get(c, ())}
+        for i in near:
+            x0, y0, x1, y1 = self.boxes[i]
+            if x1 < x - r or x0 > x + r or y1 < y - r or y0 > y + r:
+                continue
+            rings = self.rings[i]
+            if any(point_in_polygon(x + fx * f * hl + fy * w * hw, y + fy * f * hl - fx * w * hw, rings)
+                   for f in (-1, -0.5, 0, 0.5, 1) for w in (-1, 0, 1)):
+                return True
+            if any(abs((px - x) * fx + (py - y) * fy) <= hl and abs((px - x) * fy - (py - y) * fx) <= hw
+                   for ring in rings for px, py in ring):
+                return True
+        return False
 
     def free(self, car, cars=True):
         """Mahtuuko auto (keskipiste ja suunta) tiestä, rakennuksista ja (cars) muista autoista."""

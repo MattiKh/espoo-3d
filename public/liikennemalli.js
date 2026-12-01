@@ -1691,6 +1691,8 @@ let lots = [], movers = [], viewRef = null;
 const viewPos = [0, 0];
 const inView = (x, y) => !!viewRef && (x - viewRef[0]) ** 2 + (y - viewRef[1]) ** 2 < VIEW * VIEW;
 const boxInView = ([x0, y0, x1, y1]) => inView(x0, y0) && inView(x0, y1) && inView(x1, y0) && inView(x1, y1);
+const boxNearView = ([x0, y0, x1, y1]) => !!viewRef
+  && Math.max(x0 - viewRef[0], 0, viewRef[0] - x1) ** 2 + Math.max(y0 - viewRef[1], 0, viewRef[1] - y1) ** 2 < VIEW * VIEW;
 const carInView = (c) => { posOn(c.link, c.s, laneLat(c.link, c.lane), viewPos); return inView(viewPos[0], viewPos[1]); };
 const slotPose = (lot, k) => [lot.slots[3 * k], lot.slots[3 * k + 1], Math.sin(lot.slots[3 * k + 2]), Math.cos(lot.slots[3 * k + 2])];
 
@@ -1810,7 +1812,9 @@ function startTurn(c) {
   const L = c.link, P = L.pair, back = Math.max(0, L.len - c.len / 2);
   removeCar(c);
   const A = posOn(L, back, laneLat(L, c.lane), [0, 0]), B = posOn(P, c.len / 2 + 1, laneLat(P, 0), [0, 0]), ta = tangentAt(L, back);
-  const tb = tangentAt(P, 0), k = 3 * Math.max(4, Math.hypot(B[0] - A[0], B[1] - A[1]));
+  // Kaari ulottuu vain vähän tien pään yli, jottei kääntyvä auto osu sen takana olevaan rakennukseen; jos
+  // se silti osuisi, build_data.py on siirtänyt umpikujan päätä taaksepäin (traffic_dead_ends, sama kaari).
+  const tb = tangentAt(P, 0), k = 3 * Math.max(2, 0.6 * Math.hypot(B[0] - A[0], B[1] - A[1]));
   const p = [A[0], A[1], A[0] + ta[0] * k / 3, A[1] + ta[1] * k / 3, B[0] - tb[0] * k / 3, B[1] - tb[1] * k / 3, B[0], B[1]];
   addMover({ kind: "turn", look: c, J: L, js: L.len, to: [P, 0, Math.min(c.len + 1, P.len - 0.01)], legs: [[4, (u, o) => bezier(p, u, o)]] });
 }
@@ -1983,13 +1987,17 @@ function extendRoute(c) {
     // Viimeisen REVISIT s aikana ajetulle ajoradalle (korttelin kierto) ja kokonaan näkyvän alueen
     // sisällä olevaan umpikujaan ajetaan vain, jos muuta vaihtoehtoa ei ole tai (henkilö- ja
     // pakettiauto) umpikujassa voi pysäköidä; kääntöpaikan silmukkaa ennemmin palataan takaisin
-    // tulosuuntaan.
+    // tulosuuntaan. Kuorma-auto ja rekka ajavat näkyvälle alueelle ulottuvaan umpikujaan vasta, jos
+    // muuta vaihtoehtoa ei ole, äskettäin ajettukaan: niiden U-käännös ei mahdu kadulle osumatta pihoihin
+    // ja rakennuksiin.
     const all = L.next.filter((N) => L.nextMap.get(N).some((j) => j >= 0));
     const ok = all.filter((N) => !uTurn(c, N) && !leadsBack(c, N) && !(N.roundabout && ringTurn(c, N) > RING_MAX));
     const recent = (N) => c.seen?.get(N) > simTime - REVISIT, fresh = ok.filter((N) => !recent(N));
     const park = (N) => c.type <= 1 && N.lots?.some(([, lot]) => lot.filled && lot.cars.includes(null));
-    const open = fresh.filter((N) => !N.dead || !boxInView(N.deadBox) || park(N)), back = all.filter((N) => !recent(N));
-    const cand = open.length ? open : fresh.length ? fresh : back.length ? back : ok.length ? ok : all;
+    const deadOk = (N) => (c.type <= 1 ? !boxInView(N.deadBox) || park(N) : !boxNearView(N.deadBox));
+    const open = fresh.filter((N) => !N.dead || deadOk(N)), back = all.filter((N) => !recent(N));
+    const thru = c.type > 1 ? ok.filter((N) => !N.dead || deadOk(N)) : [];
+    const cand = open.length ? open : thru.length ? thru : fresh.length ? fresh : back.length ? back : ok.length ? ok : all;
     const exit = nodeOpen[L.b] && !c.stay ? Math.max(0, nodeIn[L.b] - nodeOut[L.b]) : 0;
     const N = cand.length ? pickWeighted([...cand, null], [...cand.map((n) => Math.max(n.flow, 1)), cand.length ? exit : 1]) : null;
     if (!N) { c.routeEnd = true; break; }
@@ -3104,6 +3112,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       }
     }
     for (const m of movers) {
+      if (m.J.tunnel) continue; // umpikujassa kääntyvä tunnelissa
       moverPose(m, pose);
       if ((pose[0] - cx) ** 2 + (pose[1] - cy) ** 2 > R2) continue;
       let z = heightOn(m.J, clamp(m.js, 0, m.J.len)), pitch = 0;
