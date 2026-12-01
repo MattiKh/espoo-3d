@@ -1089,12 +1089,14 @@ jana, jonka molemmat päät ovat maan tasolla.
 
 Metsissä on kartan keskipisteen ympärillä (600 m, zoomaustaso 15 ja lähempää) matalapolygonisia
 3D-puita (oletuksena; pois paneelista Rakennukset → 3D-puut metsissä tai osoitteella `?puut=0`)
-(`public/pelimaasto.js`): tasavälinen 4,5 metrin ruudukko satunnaisesti siirrettynä, puun korkeus puustoluokasta, matalammassa puustossa enimmäkseen lehtipuita (pyöreä
-latvus) ja korkeammassa havupuita (kartio). Puita on noin 10 000, ja niiden korkeus haetaan
+(`public/pelimaasto.js`): tasavälisen 4,5 metrin ruudukon joka toinen ruutu shakkilaudan tavoin
+(puiden väli noin 6,4 m; harvennettu puoleen) satunnaisesti siirrettynä, puun korkeus puustoluokasta, matalammassa puustossa enimmäkseen lehtipuita (pyöreä
+latvus) ja korkeammassa havupuita (kartio). Puita on tavallisesti noin 5 000 ja tiheässä metsässä
+noin 22 000 (ennen harvennusta 40 000:n enimmäismäärä täyttyi), ja niiden korkeus haetaan
 maastosta vähitellen. Kun keskipiste siirtyy 150 m, puut sijoitellaan uudelleen; edelliseltä
 kerralta tutut puut (sama ruudukon kohta) pysyvät paikallaan, ja korkeus haetaan vain uusille,
-jottei metsä välähdä liikkuessa. Puut piirretään instansseina joukkoliikenteen 3D-tasolle; piirto vie noin
-4 ms. Puut ovat maaston raskain osa: noin 0,7 miljoonaa
+jottei metsä välähdä liikkuessa. Puut piirretään instansseina joukkoliikenteen 3D-tasolle; piirto vei
+ennen harvennusta noin 4 ms. Puut ovat maaston raskain osa: noin 0,35 miljoonaa (ennen 0,7 miljoonaa)
 kolmiota joka kuvassa, noin 10 Mt ilmentymätietoja ja 150 metrin siirron jälkeen uudet
 korkeuskyselyt; ilman niitä metsät näkyvät pelkkänä tekstuurina, mikä keventää hitaan puhelimen
 käyttöä.

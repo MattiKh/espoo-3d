@@ -1,7 +1,8 @@
 // Pelillisen maaston työsäie (pelimaasto.js). Maanpeiteluokista (HSY, public/tiles/maanpeite) maalataan
 // karttaruutujen pintakuvat: jokaisella luokalla on oma tekstuurinsa (metsissä latvukset, pelloilla
 // vaot, vedessä aallot), ja kuviot lasketaan maailman koordinaateista, joten ne jatkuvat ruudusta
-// toiseen. Lisäksi metsiin sijoitellaan puut tasavälisestä ruudukosta satunnaisesti siirtäen.
+// toiseen. Lisäksi metsiin sijoitellaan puut tasavälisen ruudukon joka toisesta ruudusta (shakkilauta)
+// satunnaisesti siirtäen.
 // Luokkaruutujen tasot (maanpeite.json: tasot): tarkat 0,3 m (16) koko Espoosta, niistä koottu
 // välitaso 1,2 m (14) kauempana näkyville ruuduille ja yleiskuva (12 ja 9) loitonnettaessa ja Espoon
 // ulkopuolella. Yhden luokan ruudut ovat vain luettelossa (tasaiset). Ruutuja haetaan vain
@@ -261,6 +262,7 @@ async function plantTrees(cx, cy, radius) {
   const out = [], s = TREE_STEP, wx0 = cx * M, wy0 = cy * M;
   for (let gx = Math.floor((wx0 - radius) / s); gx <= Math.ceil((wx0 + radius) / s); gx++) {
     for (let gy = Math.floor((wy0 - radius) / s); gy <= Math.ceil((wy0 + radius) / s); gy++) {
+      if ((gx + gy) & 1) continue; // puu joka toisessa ruudussa shakkilaudan tavoin: tasaisesti puolet
       const h1 = hash(gx, gy), h2 = hash(gy + 7919, gx), h3 = hash(gx * 3 + 1, gy * 5 + 2);
       const wx = (gx + 0.1 + 0.8 * h1) * s, wy = (gy + 0.1 + 0.8 * h2) * s;
       if ((wx - wx0) ** 2 + (wy - wy0) ** 2 > radius * radius) continue;
