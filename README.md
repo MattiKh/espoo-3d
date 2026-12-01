@@ -359,12 +359,21 @@ Espoossa tai Kauniaisissa tai enintään 300 metrin päässä niiden rajasta.
   hyppäsivät samalla hetkellä 3–4 m taaksepäin (90 sekunnissa viisi kertaa). Arvion alkuarvo on
   siksi 15 ensimmäisen viestin mediaani, ja yksittäinen viesti siirtää sitä painollaan enintään
   250 ms:n verran.
-- Bussin piirretty liike seuraa näin laskettua reittiä rajatulla kiihtyvyydellä: nopeus seuraa
+- Bussin ja raitiovaunun piirretty liike seuraa näin laskettua reittiä rajatulla kiihtyvyydellä
+  (raitiovaunu raidetta pitkin: nopeus pidetään raiteen suuntaisena, ja reitin raidetta suositaan,
+  jottei vaunu jatka vaihteessa suoraan toiselle haaralle, kun reitti kääntyy): nopeus seuraa
   reitin nopeutta (aikavakio 150 ms), ja ero reittiin kurotaan enintään nopeudella, jolta ehtii
-  jarruttaa 1 m/s²:n hidastuvuudella, joten bussi ei mene ohi. Kiihtyvyys on menosuunnassa enintään
-  2,5 m/s² ja sivuttain (kaarteet) 4 m/s². GPS-sijainnin hyppy, myöhässä tullut sijainti tai kaistan
-  vaihto näkyy siksi pehmeänä hidastuksena tai kiihdytyksenä eikä nykäyksenä. Taaksepäin ei liikuta,
-  ellei reittikin kulje taaksepäin, ja yli 50 metrin ero (katkos) siirtää bussin heti kohdalleen.
+  jarruttaa 1 m/s²:n hidastuvuudella, joten ajoneuvo ei mene ohi. Kiihdytys on enintään 2,5 m/s²,
+  jarrutus 4 m/s² ja sivuttain (kaarteet) 4 m/s². GPS-sijainnin hyppy, myöhässä tullut sijainti tai
+  kaistan vaihto näkyy siksi pehmeänä hidastuksena tai kiihdytyksenä eikä nykäyksenä. Taaksepäin ei
+  liikuta, ellei reittikin kulje taaksepäin (pääteasemalla kääntyvä raitiovaunu), ja yli 50 metrin
+  ero (katkos) siirtää ajoneuvon heti kohdalleen. Siirretyn ajoneuvon nopeus on enintään viimeisten
+  sijaintien suurin ilmoitettu nopeus (sen puuttuessa sijaintien välien mediaani, jota yksittäinen
+  GPS-hyppy ei nosta) + 3 m/s ja enintään 30 m/s, sillä reitti voi katkoksessa hypätä. Jos seuraava
+  sijainti viipyy, reittiä jatketaan entiseen suuntaan hidastaen tasaisesti pysähdyksiin viidessä
+  sekunnissa (matka on 2,5 sekunnin verran entisellä nopeudella). Aiemmin
+  reitti pysähtyi 2,5 sekunnin jälkeen kuin seinään, jolloin moottoritienopeudesta jarruttava bussi
+  ajoi pahimmillaan yli 50 metriä ohi ja siirrettiin takaisin.
 - Vaunut seuraavat keulan kulkemaa reittiä, joten nivelraitiovaunut ja junat kaartavat.
 - Junien ja raitiovaunujen korkeus saa muuttua kuljettuun matkaan nähden vain radan suurimman
   kaltevuuden verran (rautatie 2,5 %, raitiotie 7 %). Korkeusmallin äkkinäiset muutokset
@@ -377,7 +386,10 @@ Espoossa tai Kauniaisissa tai enintään 300 metrin päässä niiden rajasta.
   ajoneuvon reitin korkeudet tulevat samoin maanpinnasta.
 - Junat, metrot ja raitiovaunut pidetään raiteilla (`public/rails.js`). Sijainti siirretään
   lähimmälle samanlajiselle raiteelle, ja edellisellä raiteella pysymistä suositaan, jottei juna
-  hypi rinnakkaisten raiteiden välillä. Uuden junan vaunut asetetaan heti raidetta pitkin.
+  hypi rinnakkaisten raiteiden välillä. OpenStreetMap jakaa raiteen moneen peräkkäiseen osaan, ja
+  osan päästä jatkava osa on samaa raidetta. Aiemmin ajoneuvo jäi hetkeksi osan päähän ja hyppäsi
+  sitten seuraavaan, jopa 3 m kerralla; simuloidussa ajossa yli metrin hyppyjä oli 100 kertaa
+  nykyistä enemmän. Uuden junan vaunut asetetaan heti raidetta pitkin.
 - Raitiovaunu kulkee kaksiraiteisella osuudella menosuunnan oikeanpuoleisella raiteella. Raiteiden
   väli (mediaani noin 3,2 m) on GPS-sijainnin tarkkuutta pienempi, joten lähin raide oli noin puolet
   ajasta vastaantulijoiden. Raideverkkoa ladattaessa raitiotien raideosuuksille päätellään
@@ -385,10 +397,13 @@ Espoossa tai Kauniaisissa tai enintään 300 metrin päässä niiden rajasta.
   kaksiraiteisen osuuden raide, jota kuljetaan siihen suuntaan, jossa pari on vasemmalla.
   Yksiraiteisella osuudella, raiteiden välisissä vaihteissa ja sivuraiteen kohdalla (rinnakkaisia
   raiteita kummallakin puolella) suuntaa ei ole. Vastaantulijoiden raide on sijaintia kiinnitettäessä
-  8 m kauempana kuin todellisuudessa. Menosuunta on liikkeessä HFP:n suunta; seisovalle jää edellinen,
-  joten se ei vaihda raidetta pysäkillä. Suunta ei tule piirretystä reitistä: ensimmäisessä
-  versiossa se tuli, ja raiteen vaihto käänsi reitin hetkeksi poikittain, jolloin vaunu saattoi
-  välkkyä raiteelta toiselle. Kohinaisilla sijainneilla (keskihajonta 2–5 m) oikea raide valitaan
+  8 m kauempana kuin todellisuudessa. Menosuunta tulee vaunun liikkeestä (sijainnista noin kaksi
+  sijaintia aiemmin, kun vaunu on liikkunut vähintään 6 m); seisovalle jää edellinen, joten se ei
+  vaihda raidetta pysäkillä. HFP:n suunta on kaksisuuntaisen raitiovaunun korin suunta: toisesta
+  ohjaamosta ajettaessa se on vastakkainen kulkusuuntaan (esim. vaunu 00613 ilmoitti 280°, kun se
+  kulki itä-kaakkoon), joten sitä käytetään vain ennen ensimmäistä liikettä. Suunta ei tule
+  piirretystä reitistä: ensimmäisessä versiossa se tuli, ja raiteen vaihto käänsi reitin hetkeksi
+  poikittain, jolloin vaunu saattoi välkkyä raiteelta toiselle. Kohinaisilla sijainneilla (keskihajonta 2–5 m) oikea raide valitaan
   99 %:ssa kohdista, ja simuloidussa ajossa Espoon raitiotiellä vaunu ei vaihtanut raidetta
   sivuttain kertaakaan.
 - Bussit kulkevat ajoradan oikealla puolella (`public/roads.js`). HFP:n GPS-sijainti on usein tien

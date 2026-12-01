@@ -45,7 +45,10 @@ export async function loadRails(url) {
       }
     }
   });
-  net = { x, y, stop, ea, eb, kind, way, len, adj, grid, ways: d.raiteet, dir: new Int8Array(ea.length) };
+  // Raiteen päät (solmut): OpenStreetMap jakaa raiteen moneen peräkkäiseen osaan, ja osan päästä
+  // jatkava osa on samaa raidetta (snap).
+  const ends = d.raiteet.map(([, ...refs]) => [refs[0], refs[refs.length - 1]]);
+  net = { x, y, stop, ea, eb, kind, way, len, adj, grid, ways: d.raiteet, ends, dir: new Int8Array(ea.length) };
   // Raitiotiellä oikeanpuoleinen liikenne: raideosuus, jonka vieressä on rinnakkainen raide vain
   // toisella puolella, on kaksiraiteisen osuuden raide, jota kuljetaan siihen suuntaan, jossa pari on
   // vasemmalla (dir +1 alusta loppuun, -1 toisinpäin). Yksiraiteisella osuudella, raiteiden
@@ -77,18 +80,22 @@ function nearestOn(e, px, py) {
 }
 
 // Lähin kohta annetun lajin raiteella: { e, u, x, y, way } (u = osuus raideosuuden alusta), tai
-// null. Edellistä raidetta suositaan, jottei juna hypi rinnakkaisten raiteiden välillä. Kun
-// kulkusuunta (dir, yksikkövektori) annetaan, kaksiraiteisen raitiotien vastaantulijoiden raide on
-// WRONG_WAY kauempana: raiteiden väli (noin 3 m) on sijainnin tarkkuutta pienempi, joten lähin raide
-// on usein väärä.
-export function snap(px, py, k, prevWay = -1, dir = null) {
+// null. Edellistä raidetta suositaan, jottei juna hypi rinnakkaisten raiteiden välillä; sen päästä
+// jatkava osa on samaa raidetta (muuten ajoneuvo jäisi hetkeksi osan päähän ja hyppäisi sitten
+// seuraavaan). Jos myös toinen raide (nextWay, esim. ajoneuvon tavoitteen raide) annetaan, suositaan
+// vain näitä kahta: vaihteessa kumpikin haara jatkaa edellisen raiteen päästä. Kun kulkusuunta
+// (dir, yksikkövektori) annetaan, kaksiraiteisen raitiotien vastaantulijoiden raide on WRONG_WAY
+// kauempana: raiteiden väli (noin 3 m) on sijainnin tarkkuutta pienempi, joten lähin raide on usein väärä.
+export function snap(px, py, k, prevWay = -1, dir = null, nextWay = -1) {
   const edges = net?.grid.get(cellKey(Math.floor(px / CELL), Math.floor(py / CELL)));
   if (!edges) return null;
+  const pe = prevWay >= 0 && nextWay < 0 ? net.ends[prevWay] : null;
   let best = null, bestScore = REACH;
   for (const e of edges) {
     if (net.kind[e] !== k) continue;
-    const q = nearestOn(e, px, py);
-    let score = Math.hypot(q.x - px, q.y - py) + (net.way[e] === prevWay ? 0 : WAY_PENALTY);
+    const q = nearestOn(e, px, py), w = net.way[e], we = net.ends[w];
+    const same = w === prevWay || w === nextWay || (pe && (we[0] === pe[0] || we[0] === pe[1] || we[1] === pe[0] || we[1] === pe[1]));
+    let score = Math.hypot(q.x - px, q.y - py) + (same ? 0 : WAY_PENALTY);
     if (dir && net.dir[e]) {
       const [dx, dy] = edgeDir(e);
       if ((dx * dir[0] + dy * dir[1]) * net.dir[e] < 0) score += WRONG_WAY;

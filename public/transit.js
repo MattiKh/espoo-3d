@@ -6,7 +6,7 @@
 import * as THREE from "https://unpkg.com/three@0.169.0/build/three.module.min.js";
 import mqtt from "https://unpkg.com/mqtt@5.10.1/dist/mqtt.esm.js";
 import { deckHeightAt, gameDecksAt, rawElevationAt } from "./bridges.js";
-import { METRO, RAIL, TRAM, loadRails, metroLines, nextStop, pathBehind, signFor, snap, walk } from "./rails.js";
+import { METRO, RAIL, TRAM, edgeDir, loadRails, metroLines, nextStop, pathBehind, signFor, snap, walk } from "./rails.js";
 import { loadRoads, onRoad } from "./roads.js";
 import { buildTunnelInterior } from "./metrotunnel.js";
 import { LANDMARKS, detailRadius } from "./layers.js";
@@ -22,16 +22,21 @@ const RAIL_API = "https://rata.digitraffic.fi/api/v1";
 // sekunnin, Digitraffic 2–5 sekunnin välein.
 const HFP_DELAY = 2300;
 const RAIL_DELAY = 9000;
-const MAX_EXTRAPOLATE = 2500; // ms: jos seuraava sijainti viipyy, jatketaan entiseen suuntaan
+const MAX_EXTRAPOLATE = 2500; // ms: jos seuraava sijainti viipyy, jatketaan entiseen suuntaan (hidastaen; targetAt)
 const SMOOTH_MS = 160; // viimeisen pehmennyksen aikavakio
 // Kellojen ero (Clock): alkuarvo on näin monen ensimmäisen viestin mediaani, ja yksittäinen viesti
 // siirtää arviota painollaan enintään näin monen millisekunnin verran.
 const OFFSET_INIT = 15, OFFSET_STEP = 250;
-// Bussin piirretty liike (follow): nopeus seuraa sijainneista laskettua reittiä aikavakiolla
-// FOLLOW_MS, ja ero reittiin kurotaan enintään nopeudella CATCH_GAIN · ero ja sellaisella, että
-// CATCH_ACC:n jarrutus riittää (ei mene ohi). Kiihtyvyys on rajattu menosuunnassa ACC_ALONG ja
-// sivuttain ACC_SIDE (m/s²; kaarteet). Tätä suurempi ero (m) on katkos, ja bussi siirretään heti.
-const FOLLOW_MS = 150, CATCH_GAIN = 2, CATCH_ACC = 1, ACC_ALONG = 2.5, ACC_SIDE = 4, FOLLOW_RESET = 50;
+// Bussin ja raitiovaunun piirretty liike (follow): nopeus seuraa sijainneista laskettua reittiä
+// aikavakiolla FOLLOW_MS, ja ero reittiin kurotaan enintään nopeudella CATCH_GAIN · ero ja
+// sellaisella, että CATCH_ACC:n jarrutus riittää (ei mene ohi). Kiihtyvyys on rajattu: kiihdytys
+// ACC_ALONG, jarrutus ACC_BRAKE ja sivuttain ACC_SIDE (m/s²; kaarteet). FOLLOW_RESET suurempi ero (m)
+// on katkos, ja ajoneuvo siirretään heti; sen nopeudeksi tulee reitin nopeus, enintään viimeisten
+// sijaintien suurin ilmoitettu nopeus + SPEED_MARGIN ja SPEED_MAX (m/s), sillä reitti voi
+// katkoksessa hypätä.
+const FOLLOW_MS = 150, CATCH_GAIN = 2, CATCH_ACC = 1, ACC_ALONG = 2.5, ACC_BRAKE = 4, ACC_SIDE = 4;
+const SPEED_MARGIN = 3, SPEED_MAX = 30, FOLLOW_RESET = 50;
+const RAIL_DIR_MOVE = 6; // m: raitiovaunun menosuunta liikkeestä, kun se on liikkunut näin paljon (addSample)
 const HFP_TIMEOUT = 30000;
 const RAIL_TIMEOUT = 120000; // raiteilla kulkevia jatketaan katkoksen yli, joten ne pidetään pidempään
 const DEADRECKON_MAX = 90000; // ms: näin kauan raiteilla kulkevaa jatketaan ilman uutta sijaintia
@@ -80,12 +85,13 @@ const COLORS = {
 // pysähtyykö ajoneuvo yleensä jokaisella asemalla tai pysäkillä, ja grade radan suurimman
 // kaltevuuden (korkeuden muutos metriä metrillä). eye on kuljettajan silmien korkeus maasta (m);
 // ajoneuvoihin, joilta se puuttuu (tavarajunat), ei voi hypätä kyytiin (ride.js). road kertoo, että
-// ajoneuvo kulkee ajoradan oikealla puolella (roads.js, keepRight), ja right, että se kulkee
-// rinnakkaisista raiteista menosuunnan oikeanpuoleisella (rails.js, snap).
+// ajoneuvo kulkee ajoradan oikealla puolella (roads.js, keepRight), right, että se kulkee
+// rinnakkaisista raiteista menosuunnan oikeanpuoleisella (rails.js, snap), ja follow, että sen
+// piirretty liike seuraa sijainneista laskettua reittiä rajatulla kiihtyvyydellä (follow).
 const KINDS = {
-  bus: { group: "bussit", label: "Bussi", cars: [["bus", 12]], gap: 0, height: 3.3, eye: 2.5, road: true },
+  bus: { group: "bussit", label: "Bussi", cars: [["bus", 12]], gap: 0, height: 3.3, eye: 2.5, road: true, follow: true },
   tram: {
-    group: "ratikat", label: "Raitiovaunu", gap: 0.5, height: 3.7, eye: 2.7, rail: TRAM, stops: true, grade: 0.07, right: true,
+    group: "ratikat", label: "Raitiovaunu", gap: 0.5, height: 3.7, eye: 2.7, rail: TRAM, stops: true, grade: 0.07, right: true, follow: true,
     cars: [["tramCab", 12.2], ["tramMid", 9.4], ["tramCab", 12.2, true]],
   },
   train: {
@@ -521,9 +527,16 @@ function addSample(v, s, inside) {
   v.lastRx = Date.now();
   if (rail != null) {
     // Sijainti raiteelle; raidekohta tarvitaan, jos liikettä pitää jatkaa ilman uutta sijaintia.
-    // Menosuunta (railDir) on liikkeessä HFP:n suunta; seisovalle jää edellinen, jottei se vaihda
-    // raidetta. Suunta ei tule piirretystä reitistä, sillä raiteen vaihto kääntäisi sitä.
-    if (KINDS[v.kind].right && s.hdg != null && (s.spd > 1 || !v.railDir)) v.railDir = [Math.sin(s.hdg * D2R), Math.cos(s.hdg * D2R)];
+    // Menosuunta (railDir) tulee liikkeestä: sijainnista noin kaksi sijaintia aiemmin, kun vaunu on
+    // liikkunut vähintään RAIL_DIR_MOVE. HFP:n suunta on kaksisuuntaisen raitiovaunun korin suunta, joka
+    // on toisesta ohjaamosta ajettaessa vastakkainen, joten sitä käytetään vain ennen ensimmäistä
+    // liikettä. Seisovalle jää edellinen suunta, jottei se vaihda raidetta. Suunta ei tule piirretystä
+    // reitistä, sillä raiteen vaihto kääntäisi sitä.
+    if (KINDS[v.kind].right) {
+      const base = S[Math.max(0, S.length - 2)], mx = base ? s.x - base.x : 0, my = base ? s.y - base.y : 0, m = Math.hypot(mx, my);
+      if (m > RAIL_DIR_MOVE && s.spd > 1) v.railDir = [mx / m, my / m];
+      else if (!v.railDir && s.hdg != null) v.railDir = [Math.sin(s.hdg * D2R), Math.cos(s.hdg * D2R)];
+    }
     const p = snap(s.x, s.y, rail, v.way, v.railDir);
     if (p) { s.x = p.x; s.y = p.y; s.pos = p; v.way = p.way; }
   } else if (KINDS[v.kind].road && !(last && s.t <= last.t)) keepRight(v, s);
@@ -600,8 +613,12 @@ function targetAt(S, tr) {
   const n = S.length, last = S[n - 1];
   if (n === 1 || tr <= S[0].t) return [S[0].x, S[0].y];
   if (tr >= last.t) {
-    const prev = S[n - 2], h = last.t - prev.t, e = Math.min(tr - last.t, MAX_EXTRAPOLATE);
-    return [last.x + ((last.x - prev.x) / h) * e, last.y + ((last.y - prev.y) / h) * e];
+    // Seuraava sijainti viipyy: jatketaan entiseen suuntaan hidastaen tasaisesti pysähdyksiin
+    // 2 · MAX_EXTRAPOLATE:ssa (matka on MAX_EXTRAPOLATE:n verran entisellä nopeudella), jottei
+    // ajoneuvo pysähdy kuin seinään.
+    const prev = S[n - 2], h = last.t - prev.t, E = 2 * MAX_EXTRAPOLATE, e = Math.min(tr - last.t, E);
+    const f = (e - (e * e) / (2 * E)) / h;
+    return [last.x + (last.x - prev.x) * f, last.y + (last.y - prev.y) * f];
   }
   let i = n - 2;
   while (S[i].t > tr) i--;
@@ -682,21 +699,30 @@ function advance(v, wall, k, dt) {
   const tr = v.clock.renderTime(wall, v.delay);
   if (v.outAt != null && tr >= v.outAt) { removeVehicle(v); return; } // ajoi Espoon ulkopuolelle
   if (!v.samples.length) return;
-  const rail = KINDS[v.kind].rail;
-  let [tx, ty] = rail != null ? railTarget(v, tr) : targetAt(v.samples, tr);
+  const kind = KINDS[v.kind], rail = kind.rail;
+  const target = (t) => (rail != null ? railTarget(v, t) : targetAt(v.samples, t));
+  let [tx, ty] = target(tr);
   if (v.x == null || Math.hypot(tx - v.x, ty - v.y) > 150) {
     v.x = tx; v.y = ty; v.trail = []; v.railZ = null;
-    const [px, py] = targetAt(v.samples, tr - 100);
-    v.vx = (tx - px) * 10; v.vy = (ty - py) * 10;
-  } else if (KINDS[v.kind].road) {
-    follow(v, tx, ty, targetAt(v.samples, tr - 100), dt / 1000);
+    [v.vx, v.vy] = resetSpeed(v, targetSpeed(tx, ty, target(tr - 100)));
+  } else if (kind.follow) {
+    follow(v, tx, ty, targetSpeed(tx, ty, target(tr - 100)), dt / 1000);
   } else {
     if (rail != null && !mayMove(v, tx, ty)) { tx = v.x; ty = v.y; }
     v.x += (tx - v.x) * k; v.y += (ty - v.y) * k;
   }
   if (rail != null) {
-    const p = snap(v.x, v.y, rail, v.way, v.railDir);
-    if (p) { v.x = p.x; v.y = p.y; v.pos = p; v.way = p.way; }
+    // Rajatulla kiihtyvyydellä liikkuva (follow) pysyy tavoitteensa raiteella: vaihteessa se ei
+    // jatka suoraan toiselle haaralle, jos tavoite kääntyy.
+    const goal = kind.follow ? snap(tx, ty, rail, v.way, v.railDir)?.way ?? -1 : -1;
+    const p = snap(v.x, v.y, rail, v.way, v.railDir, goal);
+    if (p) {
+      v.x = p.x; v.y = p.y; v.pos = p; v.way = p.way;
+      if (kind.follow) { // raiteella nopeus on raiteen suuntainen
+        const [ex, ey] = edgeDir(p.e), u = v.vx * ex + v.vy * ey;
+        v.vx = u * ex; v.vy = u * ey;
+      }
+    }
   }
   if (KINDS[v.kind].grade) updateRailZ(v);
   updateTrail(v);
@@ -705,21 +731,22 @@ function advance(v, wall, k, dt) {
   if (d > 0.1) v.heading = [(b[0] - a[0]) / d, (b[1] - a[1]) / d];
 }
 
-// Bussin piirretty liike rajatulla kiihtyvyydellä: nopeus seuraa tavoitteen (sijainneista laskettu
-// reitti, p 100 ms aiemmin) nopeutta, ja ero tavoitteeseen kurotaan. GPS-sijainnin hyppy, myöhässä
-// tullut sijainti tai kaistan vaihto näkyy siksi pehmeänä kiihdytyksenä tai hidastuksena eikä
-// nykäyksenä. Taaksepäin ei liikuta, ellei tavoitekin liiku taaksepäin: jos piirretty bussi on
-// mennyt pysähtyvän tavoitteen ohi, se odottaa.
-function follow(v, tx, ty, [px, py], s) {
-  const Vx = (tx - px) * 10, Vy = (ty - py) * 10, ex = tx - v.x, ey = ty - v.y, e = Math.hypot(ex, ey);
-  if (e > FOLLOW_RESET) { v.x = tx; v.y = ty; v.vx = Vx; v.vy = Vy; return; }
+// Bussin ja raitiovaunun piirretty liike rajatulla kiihtyvyydellä: nopeus seuraa tavoitteen
+// (sijainneista laskettu reitti, p 100 ms aiemmin) nopeutta, ja ero tavoitteeseen kurotaan.
+// GPS-sijainnin hyppy, myöhässä tullut sijainti tai kaistan vaihto näkyy siksi pehmeänä
+// kiihdytyksenä tai hidastuksena eikä nykäyksenä. Taaksepäin ei liikuta, ellei tavoitekin liiku
+// taaksepäin (pääteasemalla kääntyvä raitiovaunu): jos piirretty ajoneuvo on mennyt pysähtyvän
+// tavoitteen ohi, se odottaa.
+function follow(v, tx, ty, [Vx, Vy], s) {
+  const ex = tx - v.x, ey = ty - v.y, e = Math.hypot(ex, ey);
+  if (e > FOLLOW_RESET) { v.x = tx; v.y = ty; [v.vx, v.vy] = resetSpeed(v, [Vx, Vy]); return; }
   const c = e > 1e-6 ? Math.min(e * CATCH_GAIN, Math.sqrt(2 * CATCH_ACC * e)) / e : 0;
   const tau = Math.max(FOLLOW_MS / 1000, s);
   let ax = (Vx + ex * c - v.vx) / tau, ay = (Vy + ey * c - v.vy) / tau;
   const sp = Math.hypot(v.vx, v.vy);
   if (sp > 0.5) {
     const ux = v.vx / sp, uy = v.vy / sp;
-    const along = Math.max(-ACC_ALONG, Math.min(ACC_ALONG, ax * ux + ay * uy));
+    const along = Math.max(-ACC_BRAKE, Math.min(ACC_ALONG, ax * ux + ay * uy));
     const side = Math.max(-ACC_SIDE, Math.min(ACC_SIDE, ax * uy - ay * ux));
     ax = along * ux + side * uy;
     ay = along * uy - side * ux;
@@ -736,6 +763,26 @@ function follow(v, tx, ty, [px, py], s) {
   }
   v.x += v.vx * s;
   v.y += v.vy * s;
+}
+
+// Tavoitteen nopeus (m/s) sen kohdasta nyt ja 100 ms aiemmin.
+const targetSpeed = (tx, ty, [px, py]) => [(tx - px) * 10, (ty - py) * 10];
+
+// Siirretyn ajoneuvon nopeus: reitin nopeus, enintään viimeisten sijaintien suurin ilmoitettu nopeus
+// (sen puuttuessa sijaintien välien mediaani, jota yksittäinen GPS-hyppy ei nosta) + SPEED_MARGIN ja
+// SPEED_MAX. Sijaintien välien suurin nopeus ei kelpaa rajaksi: kokeessa GPS-hypyn jälkeen
+// siirretty raitiovaunu lähti sillä 135 m/s.
+function resetSpeed(v, [Vx, Vy]) {
+  const S = v.samples, gaps = [];
+  let cap = 0;
+  for (let i = 0; i < S.length; i++) {
+    cap = Math.max(cap, S[i].spd ?? 0);
+    if (i && S[i].t > S[i - 1].t) gaps.push(Math.hypot(S[i].x - S[i - 1].x, S[i].y - S[i - 1].y) / ((S[i].t - S[i - 1].t) / 1000));
+  }
+  if (cap < 0.5 && gaps.length) cap = gaps.sort((a, b) => a - b)[gaps.length >> 1];
+  cap = Math.min(cap + SPEED_MARGIN, SPEED_MAX);
+  const V = Math.hypot(Vx, Vy), k = V > cap ? cap / V : 1;
+  return [Vx * k, Vy * k];
 }
 
 // ------------------------------------------------------------ raiteilla kulkevat
