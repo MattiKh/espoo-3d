@@ -22,9 +22,12 @@
 // Autot ajavat kaistoja pitkin älykkään kuljettajan mallilla (IDM). Liittymässä reitti valitaan
 // lähtevien ajoratojen määrien suhteessa, ja kaistaa vaihdetaan reitin, päättyvän kaistan, ohitusten
 // ja oikealla pysymisen mukaan. Samalle kaistalle liittyvät vuorottelevat (vetoketju), ja
-// liikennevaloissa (OpenStreetMap) saman liittymän valot vuorottelevat 90 sekunnin vaiheessa
-// pääsuunnittain. Tasoristeyksissä väistetään tieluokan ja liikenneympyrän mukaan, ja risteys
-// varataan ylitykseen (buildJunctions).
+// liikennevaloissa (OpenStreetMap) saman liittymän valot vuorottelevat pääsuunnittain kierrossa, jonka
+// vihreät jaetaan liikennemäärien mukaan (splitSignals); risteysalueelle ei jäädä seisomaan.
+// Tasoristeyksissä väistetään tieluokan ja liikenneympyrän mukaan, ja risteys varataan ylitykseen
+// (buildJunctions). HSL:n bussit ovat simuloinnissa esteitä, ja valoissa seisova bussi tahdistaa
+// valot (updateBusGhosts). Näkyvällä alueella autot eivät katoa eivätkä ilmesty tyhjästä: ne
+// pysäköivät pysäköintialueille ja lähtevät niiltä (pysäköinti).
 // Autot ovat havainnollisia: yksittäiset autot eivät ole todellisia.
 
 import * as THREE from "https://unpkg.com/three@0.169.0/build/three.module.min.js";
@@ -210,7 +213,7 @@ function loadNetwork(d) {
       i, kind, lanes, o0: o0 / 10, w: w / 10, limit, vmax: limit / 3.6, bridge: !!(flags & 1), tunnel: !!(flags & 2),
       roundabout: !!(flags & 4), kavl: null, heavy: null, junction: null, creditLocal: Math.random(),
       name: name >= 0 ? d.nimet[name] : null, a, b, x, y, s, nx, ny, n, len, box: [x0, y0, x1, y1],
-      next: [], prev: [], nextMap: new Map(), signals: [], zip: null, area: false, areaOf: null,
+      next: [], prev: [], nextMap: new Map(), signals: [], zip: null, area: false, areaOf: null, lots: null, pair: null,
       cars: Array.from({ length: lanes }, () => []), target: null, heightAt: 0, retryAt: 0,
       flow: 0, typical: 0, ratio: 1, speed: (limit / 3.6) * FREE, near: [], dirTo: null,
       inflow: 0, feedLanes: null, credit: Math.random(), lamV: null, lamW: 0,
@@ -340,6 +343,29 @@ function loadNetwork(d) {
     L.dirTo = (own ?? L.near[0])?.[0].town ?? null;
   }
   busSetup(d.pysakit ?? []);
+  // Pysäköintialueet: ruudut [x, y, suunta (rad, pohjoisesta myötäpäivään)] ja kytkennät ajoratoihin
+  // (L.lots: [[matka alusta, alue]] matkan mukaan). Umpikujassa käännytään vastakkaiselle ajoradalle (pair).
+  const park = d.pysakointi ?? { alueet: [], kytkennat: [] };
+  lots = park.alueet.map((row) => {
+    const n = row.length / 3, slots = new Float64Array(3 * n);
+    for (let k = 0, x = 0, y = 0; k < n; k++) {
+      x += row[3 * k];
+      y += row[3 * k + 1];
+      slots[3 * k] = x / 10;
+      slots[3 * k + 1] = y / 10;
+      slots[3 * k + 2] = row[3 * k + 2] * D2R;
+    }
+    return { slots, cars: new Array(n).fill(null), joins: [], filled: false };
+  });
+  for (const [i, s, a] of park.kytkennat) {
+    (links[i].lots ??= []).push([s / 10, lots[a]]);
+    lots[a].joins.push([links[i], s / 10]);
+  }
+  const ends = new Map(links.map((L) => [`${L.a},${L.b}`, L]));
+  for (const L of links) {
+    L.lots?.sort((p, q) => p[0] - q[0]);
+    L.pair = ends.get(`${L.b},${L.a}`) ?? null;
+  }
 }
 
 // Bussien mittauksia varten: ajoradan suorin jatke kumpaankin suuntaan (enintään BUS_TURN asteen
@@ -1340,6 +1366,219 @@ function updateBusGhosts(t) {
   }
 }
 
+// ------------------------------------------------------------ pysäköinti
+
+// Näkyvällä alueella (VIEW m kartan keskipisteestä) autot eivät katoa eivätkä ilmesty tyhjästä.
+// Reittinsä päättävä henkilö- tai pakettiauto pysäköi reitin varrella (enintään PARK_AHEAD m) olevan
+// pysäköintialueen vapaaseen ruutuun (OSM, build_data.py:n traffic_parking); muiden reitti jatkuu
+// katuverkkoon poistumatta (stay), kunnes ne ovat alueen ulkopuolella, ja umpikujan päässä auto
+// kääntyy takaisin. Pihoista ja katuverkosta alueelle tulevat (updateEntries) lähtevät pysäköinti-
+// alueelta; jos pysäköityä autoa ei ole, ne jäävät tulematta. Pysäköintialue täytetään osittain
+// (PARK_FILL), kun se tulee simuloitavalle alueelle. Ruutuun ajetaan ajoradalta käyrää pitkin ruudun
+// edessä olevaan kohtaan (PARK_AISLE m) ja siitä suoraan, ruudusta peruutetaan sinne kääntyen ja
+// ajetaan ajoradalle (PARK_SPEED m/s).
+const LOT_REACH = 60; // m: pysäköintialueen ruudut ovat enintään noin näin kaukana kytketystä ajoradasta
+const VIEW = RADIUS + 150, PARK_AHEAD = 300, PARK_FILL = [0.3, 0.7], PARK_SPEED = 3, PARK_AISLE = 5, PARK_NEAR = 70;
+const PARK_DRAW = 700; // m: pysäköidyt autot piirretään näin lähellä keskipistettä (kauempana ne ovat pieniä)
+const RESERVED = { reserved: true }; // ruutu varattu tulevalle autolle
+let lots = [], movers = [], viewRef = null;
+const viewPos = [0, 0];
+const inView = (x, y) => !!viewRef && (x - viewRef[0]) ** 2 + (y - viewRef[1]) ** 2 < VIEW * VIEW;
+const carInView = (c) => { posOn(c.link, c.s, laneLat(c.link, c.lane), viewPos); return inView(viewPos[0], viewPos[1]); };
+const slotPose = (lot, k) => [lot.slots[3 * k], lot.slots[3 * k + 1], Math.sin(lot.slots[3 * k + 2]), Math.cos(lot.slots[3 * k + 2])];
+
+// Pysäköity auto ruudussa: ulkonäkö, kohta ja suunta sekä ajorata, jonka korkeus kelpaa sille.
+function parkedCar(look, [x, y, hx, hy], J, js) {
+  return { type: look.type, model: look.model, len: look.len, color: look.color, box: look.box, x, y, hx, hy, J, js };
+}
+
+function fillLot(lot) {
+  if (lot.filled) return;
+  lot.filled = true;
+  const share = rand(...PARK_FILL), [J, js] = lot.joins.find(([L]) => domain.has(L)) ?? lot.joins[0];
+  for (let k = 0; k < lot.cars.length; k++) {
+    if (!lot.cars[k] && Math.random() < share) lot.cars[k] = parkedCar(vehicleLook(J, true), slotPose(lot, k), J, js);
+  }
+}
+
+// Reitin loppu näkyvällä alueella: vapaa ruutu reitin varrella olevalta pysäköintialueelta, tai reitti
+// jatkuu.
+function planEnd(c) {
+  if (c.type <= 1) {
+    const chain = [c.link, ...c.route];
+    for (let k = 0, d = -c.s; k < chain.length && d < PARK_AHEAD; d += chain[k].len, k++) {
+      for (const [s, lot] of chain[k].lots ?? []) {
+        if ((k === 0 && s < c.s + 15) || d + s > PARK_AHEAD || !lot.filled) continue;
+        const slot = lot.cars.indexOf(null);
+        if (slot < 0) continue;
+        lot.cars[slot] = RESERVED;
+        c.park = { L: chain[k], s, lot, slot };
+        c.route.length = k;
+        c.routeEnd = true;
+        c.valid = null;
+        return;
+      }
+    }
+  }
+  c.routeEnd = false;
+  c.stay = true;
+  extendRoute(c);
+}
+
+// Kuutiollinen Bézier-käyrä (p: x0, y0, …, x3, y3) kohdassa u: [x, y, suunnan x, suunnan y].
+function bezier(p, u, out) {
+  const v = 1 - u, a = v * v * v, b = 3 * v * v * u, cc = 3 * v * u * u, d = u * u * u;
+  const da = -3 * v * v, db = 3 * v * v - 6 * v * u, dc = 6 * v * u - 3 * u * u, dd = 3 * u * u;
+  const tx = da * p[0] + db * p[2] + dc * p[4] + dd * p[6], ty = da * p[1] + db * p[3] + dc * p[5] + dd * p[7], l = Math.hypot(tx, ty) || 1;
+  out[0] = a * p[0] + b * p[2] + cc * p[4] + d * p[6];
+  out[1] = a * p[1] + b * p[3] + cc * p[5] + d * p[7];
+  out[2] = tx / l;
+  out[3] = ty / l;
+  return out;
+}
+
+// Käyrä kohdasta A suuntaan ta kohtaan B suunnasta tb.
+function curve([ax, ay], [tax, tay], [bx, by], [tbx, tby]) {
+  const k = Math.hypot(bx - ax, by - ay) / 3;
+  return [ax, ay, ax + tax * k, ay + tay * k, bx - tbx * k, by - tby * k, bx, by];
+}
+
+// Suora A → B, auton suunta kääntyy h0:sta h1:een (peruuttaessa).
+function line([ax, ay], [bx, by], h0, h1, u, out) {
+  const a0 = Math.atan2(h0[0], h0[1]);
+  let da = Math.atan2(h1[0], h1[1]) - a0;
+  da -= Math.round(da / (2 * Math.PI)) * 2 * Math.PI;
+  out[0] = ax + (bx - ax) * u;
+  out[1] = ay + (by - ay) * u;
+  out[2] = Math.sin(a0 + da * u);
+  out[3] = Math.cos(a0 + da * u);
+  return out;
+}
+
+// Liike (pysäköinti, lähtö tai umpikujassa kääntyminen): osuudet [kesto (s), kohta(u, out)].
+function addMover(m) {
+  m.t = 0;
+  m.total = m.legs.reduce((a, [dur]) => a + dur, 0);
+  movers.push(m);
+}
+
+// Auto kääntyy ruutuunsa (true), jos se on ruudun lähellä (PARK_NEAR m) ja ruutu on yhä vapaana;
+// muuten varaus puretaan.
+function startPark(c) {
+  const { L, s, lot, slot } = c.park;
+  const [sx, sy, hx, hy] = slotPose(lot, slot), h = [hx, hy], S = [sx, sy], Q = [sx - hx * PARK_AISLE, sy - hy * PARK_AISLE];
+  const back = Math.max(0, c.s - c.len / 2), R = posOn(c.link, back, laneLat(c.link, c.lane), [0, 0]);
+  if (Math.hypot(Q[0] - R[0], Q[1] - R[1]) > PARK_NEAR || (lot.cars[slot] !== RESERVED && lot.cars[slot] !== null)) {
+    if (lot.cars[slot] === RESERVED) lot.cars[slot] = null;
+    c.park = null;
+    return false;
+  }
+  removeCar(c);
+  lot.cars[slot] = RESERVED;
+  const p = curve(R, tangentAt(c.link, back), Q, h);
+  addMover({
+    kind: "park", look: parkedCar(c, [sx, sy, hx, hy], L, s), lot, slot, J: L, js: s,
+    legs: [[Math.max(1.5, Math.hypot(Q[0] - R[0], Q[1] - R[1]) / PARK_SPEED), (u, o) => bezier(p, smooth(u), o)],
+      [(2 * PARK_AISLE) / PARK_SPEED, (u, o) => line(Q, S, h, h, smooth(u), o)]],
+  });
+  return true;
+}
+
+// Pysäköity auto lähtee ajoradalle L kohtaan s (oikeanpuoleisin kaista).
+function startUnpark(lot, slot, L, s) {
+  const car = lot.cars[slot], h = [car.hx, car.hy], S = [car.x, car.y], Q = [car.x - car.hx * PARK_AISLE, car.y - car.hy * PARK_AISLE];
+  lot.cars[slot] = RESERVED;
+  const R = posOn(L, s, laneLat(L, 0), [0, 0]), out = [R[0] - Q[0], R[1] - Q[1]], l = Math.hypot(...out) || 1, dir = [out[0] / l, out[1] / l];
+  const p = curve(Q, dir, R, tangentAt(L, s));
+  addMover({
+    kind: "unpark", look: car, lot, slot, J: L, js: s, to: [L, 0, s + car.len / 2],
+    legs: [[(2 * PARK_AISLE) / PARK_SPEED, (u, o) => line(S, Q, h, dir, smooth(u), o)],
+      [Math.max(1.5, l / PARK_SPEED), (u, o) => bezier(p, smooth(u), o)]],
+  });
+}
+
+// Umpikujan päässä käännytään vastakkaiselle ajoradalle (sen oikeanpuoleisimmalle kaistalle).
+function startTurn(c) {
+  const L = c.link, P = L.pair, back = Math.max(0, L.len - c.len / 2);
+  removeCar(c);
+  const A = posOn(L, back, laneLat(L, c.lane), [0, 0]), B = posOn(P, c.len / 2 + 1, laneLat(P, 0), [0, 0]), ta = tangentAt(L, back);
+  const tb = tangentAt(P, 0), k = 3 * Math.max(4, Math.hypot(B[0] - A[0], B[1] - A[1]));
+  const p = [A[0], A[1], A[0] + ta[0] * k / 3, A[1] + ta[1] * k / 3, B[0] - tb[0] * k / 3, B[1] - tb[1] * k / 3, B[0], B[1]];
+  addMover({ kind: "turn", look: c, J: L, js: L.len, to: [P, 0, c.len + 1], legs: [[4, (u, o) => bezier(p, u, o)]] });
+}
+
+// Liikkeet etenevät; valmis pysäköinti jää ruutuun, ja lähtijä tai kääntyjä siirtyy kaistalle, kun
+// siellä on tilaa.
+function stepMovers(dt) {
+  for (let i = movers.length - 1; i >= 0; i--) {
+    const m = movers[i];
+    m.t = Math.min(m.t + dt, m.total);
+    if (m.t < m.total) continue;
+    if (m.kind === "park") {
+      m.lot.cars[m.slot] = m.look;
+    } else {
+      const [L, lane, s] = m.to, list = L.cars[lane];
+      if (!domain.has(L) || carCount >= MAX_CARS) {
+        if (m.lot) m.lot.cars[m.slot] = m.look; // ei tilaa: jää ruutuun
+        movers.splice(i, 1);
+        continue;
+      }
+      if (list.some((o) => o.s > s - m.look.len - 3 && o.s - o.len < s + 3)) continue; // odottaa rakoa
+      const c = newCar(L, lane, s, 2, m.look);
+      c.origin = m.kind; // pysäköintialueelta tai umpikujasta (vianetsintä)
+      insertSorted(list, c);
+      carCount++;
+      if (m.lot) m.lot.cars[m.slot] = null;
+    }
+    movers.splice(i, 1);
+  }
+}
+
+// Kohta liikkeen ajassa: [x, y, hx, hy].
+function moverPose(m, out) {
+  let t = m.t;
+  for (let i = 0; i < m.legs.length; i++) {
+    const [dur, at] = m.legs[i];
+    if (t <= dur || i === m.legs.length - 1) return at(Math.min(1, t / dur), out);
+    t -= dur;
+  }
+  return out;
+}
+
+// Pihasta tai katuverkosta näkyvälle alueelle tuleva: auto lähtee lähimmältä pysäköintialueelta, jolla
+// on pysäköityjä autoja, tältä tai enintään PARK_AHEAD m:n päässä olevalta ajoradalta (alueen kautta
+// kulkeva liikenne tulee siten lähikaduille).
+function unparkFor(L, s) {
+  const seen = new Set([L]);
+  let ring = [[L, 0]];
+  for (let depth = 0; ring.length && depth < 6; depth++) {
+    let best = null;
+    for (const [A, d] of ring) {
+      for (const [js, lot] of A.lots ?? []) {
+        const dist = A === L ? Math.abs(js - s) : d;
+        if (!lot.filled || dist > PARK_AHEAD || (best && dist >= best[0]) || !domain.has(A)) continue;
+        const slot = lot.cars.findIndex((c) => c && c !== RESERVED);
+        if (slot >= 0) best = [dist, A, js, lot, slot];
+      }
+    }
+    if (best) {
+      startUnpark(best[3], best[4], best[1], best[2]);
+      return true;
+    }
+    const next = [];
+    for (const [A, d] of ring) {
+      for (const B of [...A.next, ...A.prev]) {
+        const db = d + (A === L ? L.len / 2 : A.len);
+        if (seen.has(B) || db > PARK_AHEAD) continue;
+        seen.add(B);
+        next.push([B, db]);
+      }
+    }
+    ring = next;
+  }
+  return false;
+}
+
 // ------------------------------------------------------------ simulointi
 
 let domain = new Set(), domainRef = null, entries = [], nextId = 1, simTime = 0, carCount = 0;
@@ -1358,7 +1597,14 @@ function updateDomain(cx, cy) {
     if (next.has(L)) continue;
     for (const list of L.cars) { carCount -= list.filter((c) => !c.ghost).length; list.length = 0; }
     L.target = null;
+    // Alueelta poistuvan pysäköintialueen autot ja ruudut tyhjennetään.
+    for (const [, lot] of L.lots ?? []) {
+      if (!lot.filled || lot.joins.some(([J]) => next.has(J))) continue;
+      lot.cars.fill(null);
+      lot.filled = false;
+    }
   }
+  movers = movers.filter((m) => next.has(m.J) && (!m.lot || m.lot.filled));
   const added = [...next].filter((L) => !domain.has(L));
   domain = next;
   for (const L of added) {
@@ -1366,7 +1612,10 @@ function updateDomain(cx, cy) {
     L.retryAt = 0;
   }
   updateEntries();
-  for (const L of added) populate(L);
+  for (const L of added) {
+    populate(L);
+    for (const [, lot] of L.lots ?? []) fillLot(lot);
+  }
 }
 
 // Autoja tulee alueelle (1) edeltäjiltä, jotka eivät ole alueella: liittymään tulevista se osa, joka
@@ -1420,7 +1669,7 @@ function extendRoute(c) {
     // ajoratojen risteyksessä kaksi vasenta käännöstä): liittymän sisäinen kierto lukitsisi liittymän.
     const all = L.next.filter((N) => L.nextMap.get(N).some((j) => j >= 0)), ok = all.filter((N) => !uTurn(c, N));
     const cand = ok.length ? ok : all;
-    const exit = nodeOpen[L.b] ? Math.max(0, nodeIn[L.b] - nodeOut[L.b]) : 0;
+    const exit = nodeOpen[L.b] && !c.stay ? Math.max(0, nodeIn[L.b] - nodeOut[L.b]) : 0;
     const N = cand.length ? pickWeighted([...cand, null], [...cand.map((n) => Math.max(n.flow, 1)), cand.length ? exit : 1]) : null;
     if (!N) { c.routeEnd = true; break; }
     c.route.push(N);
@@ -1491,18 +1740,33 @@ function vehicleShares(L) {
 const CAR_COLORS = ["#f2f3f1", "#1f2326", "#b9bec3", "#6e757b", "#2f5d8a", "#a8302c", "#1f3550", "#4d6b57", "#d9d4c7", "#e8e8e6", "#2b2b2b", "#8d939a"].map(col);
 const CAB_COLORS = ["#f2f3f1", "#c62828", "#1f4e8c", "#e8e8e6", "#2b2f33", "#e07b1a", "#9aa1a8"].map(col);
 const BOX_COLORS = ["#f2f3f1", "#e1e4e6", "#c9ced2", "#f2f3f1", "#3b5f8f", "#a33a2d"].map(col);
+// Tesla Model 3: osuus henkilöautoista, pituus (m) ja tavalliset värit yleisyyden mukaan (valkoinen,
+// musta, hopeanharmaa, sininen, punainen, tummanharmaa).
+const TESLA_SHARE = 0.1, TESLA_LEN = 4.72;
+const TESLA_COLORS = ["#eef0ee", "#18191b", "#5f6468", "#1d3c78", "#a1121a", "#3b3e42"].map(col), TESLA_WEIGHTS = [30, 20, 20, 14, 8, 8];
 
-function newCar(L, lane, s, v) {
+// Ajoneuvon laji, malli, pituus ja värit ajoradan osuuksien mukaan (parked: vain henkilö- ja
+// pakettiautoja). Henkilöautoista TESLA_SHARE on Tesla Model 3 -malleja Teslan väreissä.
+function vehicleLook(L, parked = false) {
   const [pa, ka, rekka] = vehicleShares(L), r = Math.random() * 1000;
-  const type = r < rekka ? 3 : r < rekka + ka ? 2 : r < rekka + ka + pa ? 1 : 0, T = TYPES[type];
+  let type = r < rekka ? 3 : r < rekka + ka ? 2 : r < rekka + ka + pa ? 1 : 0;
+  if (parked && type > 1) type = 0;
+  const T = TYPES[type], tesla = type === 0 && Math.random() < TESLA_SHARE, pick = (arr) => arr[(Math.random() * arr.length) | 0];
+  return {
+    type, model: tesla ? "tesla" : null, len: tesla ? TESLA_LEN : rand(...T.len),
+    color: tesla ? pickWeighted(TESLA_COLORS, TESLA_WEIGHTS) : type === 0 ? pick(CAR_COLORS)
+      : type === 1 ? (Math.random() < 0.7 ? CAR_COLORS[0] : pick(CAR_COLORS)) : pick(CAB_COLORS),
+    box: pick(BOX_COLORS),
+  };
+}
+
+function newCar(L, lane, s, v, look = vehicleLook(L)) {
+  const T = TYPES[look.type];
   const c = {
-    id: nextId++, type, len: rand(...T.len), a: T.a * rand(0.85, 1.15), b: T.b, T: rand(...T.T), s0: T.s0,
-    fac: rand(0.93, 1.09), vmax: T.vmax, color: type === 0 ? CAR_COLORS[(Math.random() * CAR_COLORS.length) | 0]
-      : type === 1 ? (Math.random() < 0.7 ? CAR_COLORS[0] : CAR_COLORS[(Math.random() * CAR_COLORS.length) | 0])
-        : CAB_COLORS[(Math.random() * CAB_COLORS.length) | 0],
-    box: BOX_COLORS[(Math.random() * BOX_COLORS.length) | 0],
+    id: nextId++, type: look.type, model: look.model, len: look.len, a: T.a * rand(0.85, 1.15), b: T.b, T: rand(...T.T), s0: T.s0,
+    fac: rand(0.93, 1.09), vmax: T.vmax, color: look.color, box: look.box,
     link: L, lane, s, v, acc: 0, route: [], routeEnd: false, valid: null, lcFrom: 0, lcT: 1, lcCool: 0, shift: 0, wants: -1, seek: 0, yieldTo: null,
-    go: null, held: false, passing: null,
+    go: null, held: false, passing: null, park: null, stay: false,
     trail: [], checkAt: simTime + Math.random() * LC_CHECK, scr: null, scrAt: 0,
   };
   extendRoute(c);
@@ -1541,6 +1805,11 @@ function populate(L) {
 
 function trySpawn(e) {
   const L = e.link, v0 = L.speed;
+  // Näkyvällä alueella auto ei ilmesty tyhjästä: se lähtee pysäköintialueelta (unparkFor) tai jää
+  // tulematta. Alueen reunan tulijat tulevat näkymän ulkopuolelta.
+  const at = e.local ? rand(0.1, 0.9) * L.len : 0;
+  posOn(L, at, 0, viewPos);
+  if (inView(viewPos[0], viewPos[1])) return unparkFor(L, at);
   const probe = { link: L, s: 0, route: [], routeEnd: false, valid: null };
   extendRoute(probe);
   const valid = validLanes(probe), lanes = e.lanes.filter((i) => valid[i]);
@@ -1556,7 +1825,7 @@ function trySpawn(e) {
   for (const i of e.lanes) if (!order.includes(i)) order.push(i);
   // Pihasta tuleva auto kadun varrelle hiljaisessa kohdassa (lähtee liikkeelle hitaasti).
   if (e.local) {
-    const lane = order[0], list = L.cars[lane], s = rand(0.1, 0.9) * L.len;
+    const lane = order[0], list = L.cars[lane], s = at;
     const [lead, back] = neighbours(L, lane, s);
     if ((lead && lead.s - lead.len - s < 15) || (back && s - 5 - back.s < 10 + back.v * 2)) return false;
     const c = newCar(L, lane, s, Math.min(v0, 4));
@@ -1762,6 +2031,7 @@ function leaderOf(c, list, k, t) {
 function desiredSpeed(c) {
   const L = c.link;
   let v0 = Math.min(L.speed * c.fac, c.vmax, L.vmax * 1.2) * (1 - (c.seek ?? 0));
+  if (c.park?.L === L) v0 = Math.min(v0, PARK_SPEED + Math.sqrt(2 * c.b * Math.max(0, c.park.s - c.s)));
   const j0 = segmentAt(L, c.s);
   for (let j = j0 + 1; j < L.n; j++) {
     const d = L.s[j] - c.s;
@@ -1872,14 +2142,39 @@ function removeCar(c) {
   const list = c.link.cars[c.lane], i = list.indexOf(c);
   if (i >= 0) list.splice(i, 1);
   carCount--;
+  if (c.park?.lot.cars[c.park.slot] === RESERVED) c.park.lot.cars[c.park.slot] = null;
 }
 
 // Ajoradan loppu ylitetty: seuraavalle ajoradalle reitin mukaan, tai pois, jos se ei ole alueella.
 function crossOver(c) {
   if (!c.route.length) extendRoute(c);
-  const L = c.link, N = c.route[0];
-  let j = N ? L.nextMap.get(N)[c.lane] : -1;
-  if (!N || j < 0 || !domain.has(N)) { removeCar(c); return; }
+  const L = c.link;
+  if (!c.route.length && c.park && startPark(c)) return;
+  // Näkyvällä alueella reitti ei pääty: jatketaan (stay) tai käännytään umpikujassa takaisin.
+  const shown = inView(L.x[L.n - 1], L.y[L.n - 1]);
+  if (!c.route.length && shown) {
+    c.routeEnd = false;
+    c.stay = true;
+    extendRoute(c);
+    if (!c.route.length && L.pair && domain.has(L.pair)) { startTurn(c); return; }
+  }
+  let N = c.route[0], j = N ? L.nextMap.get(N)[c.lane] : -1;
+  // Kaista ei jatku reitille: suunta, johon se jatkuu.
+  if (N && j < 0) {
+    const alt = L.next.find((M) => L.nextMap.get(M)[c.lane] >= 0 && domain.has(M));
+    if (alt) {
+      c.route = [alt];
+      c.routeEnd = false;
+      extendRoute(c);
+      N = alt;
+      j = L.nextMap.get(N)[c.lane];
+    }
+  }
+  if (!N || j < 0 || !domain.has(N)) {
+    if (shown && N && j < 0) { c.s = L.len - 0.01; c.v = 0; return; } // odottaa kaistanvaihtoa
+    removeCar(c);
+    return;
+  }
   // Liittymän sisäisellä lyhyellä ajoradalla (erillisten ajoratojen risteys) kaistaa ei ehdi vaihtaa:
   // auto ajaa suoraan lähimmälle kaistalle, jolta sen reitti jatkuu.
   if (N.len < INNER && c.route.length > 1) {
@@ -1973,13 +2268,35 @@ function step(dt) {
   }
   crossing.sort((a, b) => b.s - b.link.len - (a.s - a.link.len));
   for (const c of crossing) crossOver(c);
-  for (const c of stuck) removeCar(c);
+  // Pysäköintialueen kohdalla auto kääntyy ruutuun (planEnd).
+  for (const L of domain) {
+    for (const list of L.cars) {
+      for (let k = list.length - 1; k >= 0; k--) {
+        const c = list[k];
+        if (c.park?.L === L && c.s >= c.park.s - 1) startPark(c);
+      }
+    }
+  }
+  stepMovers(dt);
+  // Jumiin jäänyt poistuu, paitsi näkyvällä alueella, jossa se saa uuden reitin.
+  for (const c of stuck) {
+    if (!carInView(c)) { removeCar(c); continue; }
+    c.stopT = 0;
+    c.route.length = 0;
+    c.routeEnd = false;
+    extendRoute(c);
+  }
   stuck.length = 0;
   for (const L of domain) for (const list of L.cars) for (const c of list) if (c.checkAt <= simTime) due.push(c);
   for (const c of due) {
     c.checkAt = simTime + LC_CHECK * rand(0.8, 1.2);
     // Reittiä jatketaan auton edetessä (pitkällä ajoradalla se ei alussa ulotu sen loppuun).
-    if (!c.routeEnd && c.link.len - c.s + c.route.reduce((a, R) => a + R.len, 0) < ROUTE_AHEAD) extendRoute(c);
+    const ahead = c.link.len - c.s + c.route.reduce((a, R) => a + R.len, 0);
+    if (!c.routeEnd && ahead < ROUTE_AHEAD) extendRoute(c);
+    if (c.stay && !carInView(c)) c.stay = false;
+    // Reitti päättyy näkyvällä alueella: pysäköinti tai reitti jatkuu.
+    const E = c.route.length ? c.route[c.route.length - 1] : c.link;
+    if (c.routeEnd && !c.park && ahead < PARK_AHEAD + 100 && inView(E.x[E.n - 1], E.y[E.n - 1])) planEnd(c);
     considerLaneChange(c, t);
   }
   due.length = 0;
@@ -1987,8 +2304,13 @@ function step(dt) {
   for (const e of entries) {
     const L = e.link, key = e.local ? "creditLocal" : "credit";
     L[key] += (e.rate / 3600) * dt * rand(0.4, 1.6);
+    if (e.retryAt > simTime) continue;
     while (L[key] >= 1 && carCount < MAX_CARS) {
-      if (!trySpawn(e)) { L[key] = Math.min(L[key], 3); break; }
+      if (!trySpawn(e)) {
+        L[key] = Math.min(L[key], 3);
+        e.retryAt = simTime + 2; // ei tilaa tai pysäköityä autoa: uusi yritys hetken päästä
+        break;
+      }
       L[key] -= 1;
     }
   }
@@ -2017,6 +2339,28 @@ function carTrim() {
     for (const y of [-1.42, 1.42]) s.cyl("x", sx * (hw - 0.1), y, 0.32, 0.32, 0.22, P.tire, 8);
     s.box(sx * 0.42, sx * 0.8, hl - 0.02, hl + 0.03, 0.55, 0.68, P.light);
     s.box(sx * 0.45, sx * 0.85, -hl - 0.03, -hl + 0.02, 0.6, 0.72, P.red);
+  }
+  return s.geometry();
+}
+
+// Tesla Model 3: matala viistoperä ilman maskia (keula viettää alas), korkeampi perä ja yhtenäinen
+// lasikatto tuulilasista takalasiin; ei logoja. Pituus 4,72 m, leveys 1,85 m, korkeus 1,44 m.
+function teslaBody() {
+  const s = new Shape(), w = col("#ffffff"), hl = 2.36, hw = 0.93;
+  s.hexa([[-hw, -hl, 0.22], [hw, -hl, 0.22], [hw, hl, 0.22], [-hw, hl, 0.22],
+    [-hw, -hl + 0.04, 0.88], [hw, -hl + 0.04, 0.88], [hw, hl - 0.2, 0.66], [-hw, hl - 0.2, 0.66]], w);
+  s.box(-hw + 0.06, hw - 0.06, -hl + 0.04, -hl + 0.32, 0.88, 0.92, w); // takaluukun reuna
+  return s.geometry();
+}
+
+function teslaTrim() {
+  const s = new Shape(), hl = 2.36, hw = 0.93;
+  s.hexa([[-hw + 0.05, -hl + 0.32, 0.88], [hw - 0.05, -hl + 0.32, 0.88], [hw - 0.05, 0.95, 0.72], [-hw + 0.05, 0.95, 0.72],
+    [-0.74, -1.0, 1.4], [0.74, -1.0, 1.4], [0.74, -0.05, 1.44], [-0.74, -0.05, 1.44]], P.glass);
+  for (const sx of [-1, 1]) {
+    for (const y of [-1.45, 1.43]) s.cyl("x", sx * (hw - 0.1), y, 0.33, 0.33, 0.22, P.tire, 8);
+    s.box(sx * 0.5, sx * 0.86, hl - 0.24, hl - 0.12, 0.6, 0.66, P.light);
+    s.box(sx * 0.38, sx * 0.88, -hl - 0.03, -hl + 0.02, 0.74, 0.82, P.red);
   }
   return s.geometry();
 }
@@ -2123,7 +2467,7 @@ function glowTexture() {
   return t;
 }
 
-const CAPS = { car: 3000, van: 500, truck: 400, semi: 400, signal: 600 };
+const CAPS = { car: 4000, van: 800, truck: 400, semi: 400, tesla: 800, signal: 600 };
 const material = new THREE.MeshLambertMaterial({ vertexColors: true });
 const LIGHT_COLORS = ["#35e05a", "#ffc61a", "#ff3b30"].map(col); // vihreä, keltainen, punainen
 // Opastimet ovat todellista hieman suurempia (SIGNAL_SCALE), jotta ne erottuvat kartalla, ja ne ovat
@@ -2148,6 +2492,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
 
   const meshes = {
     car: instanced(carBody(), CAPS.car, true), carTrim: instanced(carTrim(), CAPS.car, false),
+    tesla: instanced(teslaBody(), CAPS.tesla, true), teslaTrim: instanced(teslaTrim(), CAPS.tesla, false),
     van: instanced(vanBody(), CAPS.van, true), vanTrim: instanced(vanTrim(), CAPS.van, false),
     truckCab: instanced(truckCab(9.5), CAPS.truck, true), truck: instanced(truckRest(9.5, true), CAPS.truck, false),
     tractorCab: instanced(truckCab(6.2), CAPS.semi, true), tractor: instanced(truckRest(6.2, false), CAPS.semi, false),
@@ -2190,6 +2535,8 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       for (const L of domain) { for (const list of L.cars) list.length = 0; L.target = null; }
       for (const g of ghosts.values()) if (g.hold) g.hold.hold = 0;
       ghosts.clear();
+      for (const lot of lots) if (lot.filled) { lot.cars.fill(null); lot.filled = false; }
+      movers = [];
       domain = new Set();
       domainRef = null;
       entries = [];
@@ -2289,6 +2636,45 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     return c.z - zc;
   }
 
+  const meshesFor = (c) => (c.type === 0 ? (c.model === "tesla" ? [meshes.tesla, meshes.teslaTrim] : [meshes.car, meshes.carTrim])
+    : c.type === 1 ? [meshes.van, meshes.vanTrim] : [meshes.truckCab, meshes.truck]);
+
+  // Auto vapaaseen kohtaan (keskipiste, suunta ja maanpinnan korkeus).
+  function placeFree(c, x, y, hx, hy, z, ctx) {
+    const lat = latOf(y), k = ctx.cosC / Math.cos(lat * D2R), [body, trim] = meshesFor(c);
+    const wx = (mercX(lonOf(x)) - ctx.cmx) / ctx.sc, wy = -(mercY(lat) - ctx.cmy) / ctx.sc, wz = (z - ctx.centerElev + LIFT) * k;
+    const yaw = Math.atan2(-hx, hy);
+    put(body, c.color, wx, wy, wz, yaw, 0, k);
+    put(trim, null, wx, wy, wz, yaw, 0, k);
+  }
+
+  // Pysäköidyt autot (enintään PARK_DRAW m päässä) ja pysäköinnin liikkeet; korkeus kytketyn ajoradan
+  // kohdasta.
+  let drawStamp = 0;
+  const pose = [0, 0, 0, 1];
+  function drawParked(ctx, cx, cy) {
+    const stamp = ++drawStamp, R2 = PARK_DRAW * PARK_DRAW;
+    for (const L of domain) {
+      const [x0, y0, x1, y1] = L.box, dx = Math.max(x0 - cx, 0, cx - x1), dy = Math.max(y0 - cy, 0, cy - y1);
+      if (!L.lots || dx * dx + dy * dy > (PARK_DRAW + LOT_REACH) ** 2) continue;
+      for (const [, lot] of L.lots) {
+        if (!lot.filled || lot.stamp === stamp) continue;
+        lot.stamp = stamp;
+        for (const p of lot.cars) {
+          if (!p || p === RESERVED || (p.x - cx) ** 2 + (p.y - cy) ** 2 > R2) continue;
+          const z = heightOn(p.J, p.js);
+          if (z != null) placeFree(p, p.x, p.y, p.hx, p.hy, z, ctx);
+        }
+      }
+    }
+    for (const m of movers) {
+      moverPose(m, pose);
+      if ((pose[0] - cx) ** 2 + (pose[1] - cy) ** 2 > R2) continue;
+      const z = heightOn(m.J, clamp(m.js, 0, m.J.len));
+      if (z != null) placeFree(m.look, pose[0], pose[1], pose[2], pose[3], z, ctx);
+    }
+  }
+
   // ahead: aika (s) viimeisestä simulointiaskeleesta. Askelten välissä paikka lasketaan nopeudesta ja
   // kiihtyvyydestä, jotta autot liikkuvat joka piirtokerralla (askeleita on kymmenen sekunnissa).
   function drawCars(ctx, ahead) {
@@ -2317,7 +2703,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
             at = placePart(c, s, ctx, 0, 6.2, meshes.tractorCab, meshes.tractor, c.color, lat, lat - slope * 6.2, off);
             if (at) placePart(c, s, ctx, 2.9, 13.6, meshes.trailer, meshes.trailerRest, c.box, lat - slope * 2.9, lat - slope * 16.5, off);
           } else {
-            const [body, trim] = c.type === 0 ? [meshes.car, meshes.carTrim] : c.type === 1 ? [meshes.van, meshes.vanTrim] : [meshes.truckCab, meshes.truck];
+            const [body, trim] = meshesFor(c);
             at = placePart(c, s, ctx, 0, c.len, body, trim, c.color, lat, lat - slope * c.len, off);
           }
           if (!at) continue;
@@ -2330,6 +2716,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
         }
       }
     }
+    drawParked(ctx, cx, cy);
     for (const mesh of Object.values(meshes)) {
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -2386,6 +2773,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     root.visible = on;
     if (!on) return;
     const c = map.getCenter(), cx = (c.lng - ORIGIN_LON) * M_LON, cy = (c.lat - ORIGIN_LAT) * M_LAT;
+    viewRef = [cx, cy];
     if ((lamChanged && ctx.now - modelAt > MODEL_EVERY / 2) || ctx.now - modelAt > MODEL_EVERY) {
       lamChanged = false;
       modelAt = ctx.now;
@@ -2460,7 +2848,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     const now = Date.now(), bus = busState(L, now), free = L.kind >= 2 ? L.vmax * FREE_STREET : L.vmax * FREE;
     const ago = Math.round((now - L.busAt) / 60000);
     const rows = [
-      ["Ajoneuvo", `${TYPES[c.type].name}, ${num(c.v * 3.6)} km/h`],
+      ["Ajoneuvo", `${c.model === "tesla" ? "Tesla Model 3" : TYPES[c.type].name}, ${num(c.v * 3.6)} km/h`],
       ["Liikennettä nyt", `${num(L.flow)} ajon./h${pct == null ? "" : ` (${pct >= 0 ? "+" : "−"}${Math.abs(pct)} % tavallisesta)`}`],
       ["Tavallisesti", `${num(L.typical)} ajon./h (${DAY_NAMES[t.type]} klo ${t.text})`],
       ["Keskinopeus", `${num(L.speed * 3.6)} km/h (rajoitus ${L.limit} km/h)`],
@@ -2508,7 +2896,9 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       return {
         autoja: carCount, ajoratoja: domain.size, tulijoita: entries.length, asemia: stationDirs.length,
         busseja: busStats.seen, mittaavia: busStats.used, esteita: [...ghosts.values()].filter((g) => g.link).length,
-        valoissa: [...ghosts.values()].filter((g) => g.hold).length, ms, ...summary,
+        valoissa: [...ghosts.values()].filter((g) => g.hold).length,
+        pysakoityja: lots.reduce((a, lot) => a + (lot.filled ? lot.cars.filter((p) => p && p !== RESERVED).length : 0), 0),
+        liikkeita: movers.length, ms, ...summary,
       };
     },
     // Vianetsintää varten (selaimen konsoli): ajoradat ja simuloitava alue.

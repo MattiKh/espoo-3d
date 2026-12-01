@@ -608,7 +608,7 @@ lähimmän mittauksen ja bussien mukaisen nopeuden; paneelissa näkyy autojen m�
 liikennettä on nyt tavalliseen verrattuna.
 
 - **Tieverkko** (`python3 scripts/build_data.py liikennemalli` → `public/data/liikennemalli.json`,
-  2,7 Mt, pakattuna noin 0,8 Mt): OpenStreetMapin ajotiet Espoossa suunnattuina ajoratoina (23 715):
+  3,4 Mt, pakattuna noin 1,0 Mt): OpenStreetMapin ajotiet Espoossa suunnattuina ajoratoina (23 715):
   moottori- ja kantatiet (`motorway`, `trunk`: Länsiväylä, Turunväylä, Kehät I–III, 566), niiden
   rampit (836), pää- ja kokoojakadut (`primary`, `secondary`, 4 351), muut kadut (`tertiary`,
   `unclassified`, 5 720) ja asuntokadut (`residential`, `living_street`, 12 242) kaistamäärineen
@@ -638,7 +638,12 @@ liikennettä on nyt tavalliseen verrattuna.
   sen suuntaista ajorataa, ja yleensä pimeät valot (hälytysajoneuvojen, raitiovaunujen, siltojen ja
   tasoristeysten) jätetään pois. Bussipysäkit (OSM `highway=bus_stop`, 1 830) kytketään
   ajoradalle, jonka oikealla puolella pysäkki on enintään 25 m:n päässä oikeanpuoleisimman kaistan
-  reunasta, joten kaksisuuntaisen kadun pysäkki kuuluu vain sen suunnan ajoradalle. Espoon liikennemäärä (arkivuorokausiliikenne viimeisimmältä
+  reunasta, joten kaksisuuntaisen kadun pysäkki kuuluu vain sen suunnan ajoradalle. Pysäköintialueet
+  (OSM `amenity=parking`, ei pysäköintilaitoksia eikä ajoneuvoilta kiellettyjä; 7 952, joista 3 823
+  kadun varrella) saavat ruudut (46 430, enintään 16 aluetta kohden): autot rinnakkain riveissä alueen
+  reunojen pääsuuntaan, kapealla kadunvarsialueella peräkkäin, eivätkä ruudut ole teillä (myös alueen
+  ajoväylät) tai rakennuksissa. Alue kytketään enintään neljään lähimpään kadun ajorataan, jonka
+  keskilinja on enintään 40 m:n päässä sen reunasta. Espoon liikennemäärä (arkivuorokausiliikenne viimeisimmältä
   laskentavuodelta, WFS `GIS:Autoliikennemaarat`) kytketään 9 177 ajoradalle: lähin samansuuntainen
   osuus enintään 20 m:n päässä kolmen kohdan enemmistöllä; jos osuudelle kytkeytyy ajoratoja
   molempiin suuntiin, kumpikin saa puolet.
@@ -775,8 +780,22 @@ liikennettä on nyt tavalliseen verrattuna.
   sen reunan ajoradoilta niiden mallinnetun määrän
   mukaan, ja alueelle tuleva ajorata täytetään valmiiksi (tiheys = määrä / nopeus). Simuloitava
   alue on 1,5 km keskipisteestä ja valitaan uudelleen, kun keskipiste siirtyy 250 m.
+- **Näkymässä autot eivät katoa:** näkyvällä alueella (1,15 km keskipisteestä) reittinsä päättävä
+  henkilö- tai pakettiauto pysäköi reitin varrella (enintään 300 m) olevan pysäköintialueen vapaaseen
+  ruutuun, ja muiden reitti jatkuu katuverkkoon poistumatta, kunnes ne ovat alueen ulkopuolella.
+  Umpikujan päässä auto kääntyy takaisin vastakkaiselle ajoradalle. Jos kaista ei jatku reitille,
+  reitti vaihdetaan suunnalle, johon kaista jatkuu, ja jumiin jäänyt saa uuden reitin. Pihoista ja
+  katuverkosta näkyvälle alueelle tulevat lähtevät lähimmältä pysäköintialueelta, jolla on autoja
+  (enintään 300 m), eivätkä ilmesty tyhjästä. Pysäköintialue täytetään osittain (30–70 %), kun se tulee
+  simuloitavalle alueelle. Ruutuun ajetaan ajoradalta käyrää pitkin ruudun eteen ja siitä suoraan,
+  ruudusta peruutetaan kääntyen ja ajetaan ajoradalle. Tapiolan simuloinnissa näkyvällä alueella katosi
+  aiemmin noin 36 autoa ja ilmestyi 31 minuutissa; nyt pysäköi noin 26 ja lähtee pysäköinnistä 31
+  minuutissa, ja katoavia on noin 3 (ajoradat, joilla verkko päättyy ilman jatkoa, esim.
+  pysäköintilaitokseen). Pysäköidyt autot piirretään 700 m:n päähän.
 - **Piirto:** autot ovat yksinkertaisia malleja (henkilö- ja pakettiautot värikkäinä, kuorma-autot
-  ja rekat ohjaamon ja perävaunun väreissä; rekan perävaunu kääntyy erikseen) joukkoliikenteen
+  ja rekat ohjaamon ja perävaunun väreissä; rekan perävaunu kääntyy erikseen; noin 10 %
+  henkilöautoista on Tesla Model 3 -malleja: matala viistoperä ilman maskia ja lasikatto Teslan
+  tavallisissa väreissä) joukkoliikenteen
   3D-tasolla. Tunnelissa autot eivät näy. OSM:n rampit alkavat pääväylän keskilinjalta, joten auton
   sivusuuntainen paikka tasoitetaan ajoradan vaihtuessa. Liikennevalot näkyvät autojen kanssa:
   opastin (tolppa ja kolmen lampun kotelo keltareunaisella taustalevyllä, puolitoistakertaisena)

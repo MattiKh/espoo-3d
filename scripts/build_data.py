@@ -2464,6 +2464,9 @@ TRAFFIC_TOL = 0.5  # m: ajoradan muodon yksinkertaistus
 TRAFFIC_SIDE = 25.0  # m: liittymässä tien puoli katsotaan näin kaukaa solmusta
 TRAFFIC_STOP = 3.0  # m: pysäytysviiva näin paljon ennen liikennevalojen solmua
 TRAFFIC_BUS_STOP_REACH = 25.0  # m: bussipysäkki kytketään ajorataan, jonka oikeasta reunasta se on enintään näin kaukana
+TRAFFIC_PARK_REACH = 40.0  # m: pysäköintialue kytketään kadun ajoradoille, jotka ovat näin lähellä sen reunaa
+TRAFFIC_PARK_LINKS = 4  # kytkentöjä enintään pysäköintialuetta kohden (lähimmät ajoradat)
+TRAFFIC_PARK_SLOTS = 16  # ruutuja enintään pysäköintialuetta kohden
 LAM_API = "https://tie.digitraffic.fi/api/tms/v1"
 LAM_DAYS = 21  # päivää historiaa: kolme viikkoa, eli jokaista viikonpäivää kolme
 LAM_REACH = 40.0  # m: asema kytketään enintään näin kaukana olevaan ajorataan
@@ -3019,6 +3022,129 @@ def traffic_volumes(links):
     return out
 
 
+def lot_slots(rings, obst, limit):
+    """Pysäköintialueen ruudut [(x, y, hx, hy), ...]: autot rinnakkain riveissä alueen reunojen
+    pääsuuntaan (ring_dirs) poikittain, kapealla (alle 5 m) kadunvarsialueella peräkkäin sen
+    suuntaisesti. Ruudun kulmat ovat alueen sisällä, eikä auto ole tiellä, rakennuksessa tai toisen
+    päällä (SlotObstacles). Suunnista valitaan se, jolle mahtuu eniten autoja."""
+    ring = rings[0]
+    ax = sum(p[0] for p in ring[:-1]) / (len(ring) - 1)
+    ay = sum(p[1] for p in ring[:-1]) / (len(ring) - 1)
+    best = []
+    for ux, uy in ring_dirs(ring, (ax, ay))[:2]:
+        nx, ny = -uy, ux
+        us = [(x - ax) * ux + (y - ay) * uy for x, y in ring]
+        vs = [(x - ax) * nx + (y - ay) * ny for x, y in ring]
+        if max(vs) - min(vs) < 5.0:  # kapea: peräkkäin
+            hx, hy, pitch, rows = ux, uy, 6.0, [(min(vs) + max(vs)) / 2]
+            cols = [min(us) + 3.0 + k * pitch for k in range(int((max(us) - min(us) - 6.0) / pitch) + 1)]
+        else:  # poikittain riveissä
+            hx, hy, pitch = nx, ny, SLOT_PITCH
+            rows = [min(vs) + 2.5 + k * ROW_PITCH for k in range(int((max(vs) - min(vs) - 5.0) / ROW_PITCH) + 1)]
+            cols = [min(us) + 1.4 + k * pitch for k in range(int((max(us) - min(us) - 2.8) / pitch) + 1)]
+        out = []
+        for j, v in enumerate(rows):
+            sign = 1 if j % 2 else -1  # rivit vuorotellen keula eri suuntiin
+            for u in cols:
+                cx, cy = ax + ux * u + nx * v, ay + uy * u + ny * v
+                car = (cx, cy, hx * sign, hy * sign)
+                L, W = CAR_HALF
+                corners = [(cx + hx * a * L + hy * b * W, cy + hy * a * L - hx * b * W) for a in (-1, 1) for b in (-1, 1)]
+                if all(point_in_polygon(x, y, rings) for x, y in corners) and obst.free(car):
+                    out.append(car)
+        if len(out) > len(best):
+            best = out
+    best = best[:limit]
+    for car in best:
+        obst.take(car)
+    return best
+
+
+def traffic_parking(links, ways):
+    """Pysäköintialueet (OSM amenity=parking; pysäköintilaitokset ja ajoneuvoilta kielletyt eivät)
+    ruutuineen (lot_slots) ja kytkentöineen katujen ajoratoihin: alue kytketään enintään
+    TRAFFIC_PARK_LINKS lähimpään kadun (luokka vähintään 2) ajorataan, joiden keskilinja on enintään
+    TRAFFIC_PARK_REACH metrin päässä sen reunasta, kohtaan, jota alueen reuna on lähimpänä. Ruudut
+    eivät ole teillä (myös alueen ajoväylät) eivätkä rakennuksissa. Palauttaa (ruudut alueittain,
+    kytkennät [[ajorata, matka alusta (m), alue], ...])."""
+    w, s, e, n = ESPOO_LONLAT
+    query = (f'[out:json][timeout:300];(way["amenity"="parking"]({s},{w},{n},{e});'
+             f'relation["amenity"="parking"]({s},{w},{n},{e}););out tags geom;')
+    with open(overpass_post(query, os.path.join(CACHE, "pysakointialueet_osm.json")), encoding="utf-8") as fh:
+        elements = json.load(fh)["elements"]
+    covered = ("underground", "multi-storey", "rooftop")
+    areas = []
+    for el in elements:
+        tags = el.get("tags", {})
+        if tags.get("parking") in covered or tags.get("access") == "no":
+            continue
+        if el["type"] == "relation":
+            outer = [[(p["lon"], p["lat"]) for p in m["geometry"]] for m in el.get("members", [])
+                     if m["type"] == "way" and m.get("role") == "outer" and m.get("geometry")]
+            areas += [[[local_xy(*p) for p in ring]] for ring in join_rings(outer)]
+        elif len(el.get("geometry", [])) >= 4:
+            pts = [local_xy(p["lon"], p["lat"]) for p in el["geometry"]]
+            if pts[0] == pts[-1]:
+                areas.append([pts])
+    reach = TRAFFIC_PARK_REACH
+    grid = collections.defaultdict(list)
+    for k, l in enumerate(links):
+        if l["luokka"] < 2:
+            continue
+        acc = 0.0
+        for (ax, ay), (bx, by) in zip(l["pts"], l["pts"][1:]):
+            for cx in range(int((min(ax, bx) - reach) // 50), int((max(ax, bx) + reach) // 50) + 1):
+                for cy in range(int((min(ay, by) - reach) // 50), int((max(ay, by) + reach) // 50) + 1):
+                    grid[(cx, cy)].append((k, ax, ay, bx, by, acc))
+            acc += math.hypot(bx - ax, by - ay)
+    attached = []
+    for rings in areas:
+        ring = rings[0]
+        xs, ys = [p[0] for p in ring], [p[1] for p in ring]
+        near = {}
+        seen = set()
+        for cx in range(int((min(xs) - reach) // 50), int((max(xs) + reach) // 50) + 1):
+            for cy in range(int((min(ys) - reach) // 50), int((max(ys) + reach) // 50) + 1):
+                for seg in grid.get((cx, cy), ()):
+                    if seg in seen:
+                        continue
+                    seen.add(seg)
+                    k, ax, ay, bx, by, acc = seg
+                    d = min(seg_seg_dist(ax, ay, bx, by, *ring[i], *ring[i + 1]) for i in range(len(ring) - 1))
+                    if d > reach or d >= near.get(k, (reach + 1,))[0]:
+                        continue
+                    # Kohta ajoradalla: alueen lähimmän kärkipisteen projektio.
+                    ln2 = (bx - ax) ** 2 + (by - ay) ** 2 or 1.0
+                    px, py = min(ring, key=lambda q: seg_seg_dist(q[0], q[1], q[0], q[1], ax, ay, bx, by))
+                    t = max(0.0, min(1.0, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / ln2))
+                    near[k] = (d, acc + t * math.sqrt(ln2))
+        if near:
+            attached.append((rings, sorted(near.items(), key=lambda kv: kv[1][0])[:TRAFFIC_PARK_LINKS]))
+    obst = SlotObstacles()
+    for tags, pts, _ in ways:
+        half = road_half(tags)
+        if half is not None and "highway" in tags:
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                obst.add_seg(ax, ay, bx, by, half + CAR_R + 0.3)
+    cells = {(int(p[0] // 100), int(p[1] // 100)) for rings, _ in attached for p in rings[0]}
+    with open(os.path.join(OUT, "rakennukset.geojson"), encoding="utf-8") as fh:
+        for f in json.load(fh)["features"]:
+            for poly in geom_polygons(f["geometry"]):
+                x, y = local_xy(*poly[0][0])
+                if (int(x // 100), int(y // 100)) in cells:
+                    obst.add_building([[local_xy(*p) for p in ring] for ring in poly])
+    lots, joins = [], []
+    for rings, near in attached:
+        slots = lot_slots(rings, obst, TRAFFIC_PARK_SLOTS)
+        if not slots:
+            continue
+        for k, (_, at) in near:
+            joins.append([k, at, len(lots)])
+        lots.append(slots)
+    log(f"  pysäköintialueita {len(areas)}, kadun varrella ruutuineen {len(lots)}, ruutuja {sum(map(len, lots))}")
+    return lots, sorted(joins)
+
+
 def traffic_bus_stops(links):
     """Bussipysäkit (OSM highway=bus_stop) ajoradoille: pysäkki kuuluu ajoradalle, jonka oikealla
     puolella se on lähimpänä oikeanpuoleisimman kaistan reunaa (enintään TRAFFIC_BUS_STOP_REACH metriä).
@@ -3075,7 +3201,10 @@ def build_traffic_model():
     asemat: [{id, nimi, suunnat: [{tie, s (dm), kunta, vapaa (km/h), maara: [4 × 96], nopeus: [4 × 24],
     luokat: [4 × 72]} tai null]}]: tavalliset profiilit päivätyypeittäin (fi_daytype).
     maarat: [[tie, ajon./vrk suuntaan, aamuhuippu %, iltahuippu %, raskas %]] (traffic_volumes).
-    pysakit: [[tie, matka tien alusta (dm)]]: bussipysäkit (traffic_bus_stops)."""
+    pysakit: [[tie, matka tien alusta (dm)]]: bussipysäkit (traffic_bus_stops).
+    pysakointi: {alueet: [[dx, dy (dm), suunta (astetta pohjoisesta myötäpäivään), ...] alueittain
+    (ensimmäinen ruutu paikallisina desimetreinä, muut erotuksina edellisestä)], kytkennat: [[tie, matka
+    tien alusta (dm), alue]]}: pysäköintialueiden ruudut ja kytkennät katujen ajoratoihin (traffic_parking)."""
     log("liikennemalli (OpenStreetMap, LAM-pisteet, Espoon liikennemäärät)")
     links, where, junctions, signals = traffic_network()
     node_index = {}
@@ -3120,6 +3249,17 @@ def build_traffic_model():
     stations = traffic_stations(links)
     maarat = traffic_volumes(links)
     pysakit = [[k, dm(s)] for k, s in traffic_bus_stops(links)]
+    lots, joins = traffic_parking(links, landcover_osm()[0])
+    # Ruudut alueittain desimetreinä: ensimmäinen kohta, sitten erotukset edellisestä; suunta asteina.
+    alueet = []
+    for slots in lots:
+        row, px, py = [], 0, 0
+        for x, y, hx, hy in slots:
+            qx, qy = dm(x), dm(y)
+            row += [qx - px, qy - py, round(math.degrees(math.atan2(hx, hy))) % 360]
+            px, py = qx, qy
+        alueet.append(row)
+    pysakointi = {"alueet": alueet, "kytkennat": [[k, dm(at), a] for k, at, a in joins]}
     log(f"  {len(links)} ajorataa ({sum(1 for l in links if l['liput'] & 8)} bussikaistallista), {len(valot)} "
         f"liikennevaloa, {len(pysakit)} bussipysäkkiä, {len(stations)} LAM-asemaa, {len(maarat)} ajoradalla "
         f"Espoon liikennemäärä; historia {days[-1]}–{days[0]}")
@@ -3145,7 +3285,8 @@ def build_traffic_model():
     with open(path, "w", encoding="utf-8") as fh:
         json.dump({"lahde": "© OpenStreetMap-tekijät (ODbL), Fintraffic / digitraffic.fi (CC BY 4.0)",
                    "paivat": [str(days[-1]), str(days[0])], "tiet": tiet, "jatkot": nexts, "solmut": solmut,
-                   "nimet": names, "valot": valot, "asemat": asemat, "maarat": maarat, "pysakit": pysakit}, fh,
+                   "nimet": names, "valot": valot, "asemat": asemat, "maarat": maarat, "pysakit": pysakit,
+                   "pysakointi": pysakointi}, fh,
                   ensure_ascii=False, separators=(",", ":"))
     log(f"  → liikennemalli.json: {len(tiet)} ajorataa, {len(asemat)} asemaa, {os.path.getsize(path) / 1e3:.0f} kt")
 
