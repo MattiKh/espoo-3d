@@ -72,11 +72,12 @@ const COLORS = {
 // pysähtyykö ajoneuvo yleensä jokaisella asemalla tai pysäkillä, ja grade radan suurimman
 // kaltevuuden (korkeuden muutos metriä metrillä). eye on kuljettajan silmien korkeus maasta (m);
 // ajoneuvoihin, joilta se puuttuu (tavarajunat), ei voi hypätä kyytiin (ride.js). road kertoo, että
-// ajoneuvo kulkee ajoradan oikealla puolella (roads.js, keepRight).
+// ajoneuvo kulkee ajoradan oikealla puolella (roads.js, keepRight), ja right, että se kulkee
+// rinnakkaisista raiteista menosuunnan oikeanpuoleisella (rails.js, snap).
 const KINDS = {
   bus: { group: "bussit", label: "Bussi", cars: [["bus", 12]], gap: 0, height: 3.3, eye: 2.5, road: true },
   tram: {
-    group: "ratikat", label: "Raitiovaunu", gap: 0.5, height: 3.7, eye: 2.7, rail: TRAM, stops: true, grade: 0.07,
+    group: "ratikat", label: "Raitiovaunu", gap: 0.5, height: 3.7, eye: 2.7, rail: TRAM, stops: true, grade: 0.07, right: true,
     cars: [["tramCab", 12.2], ["tramMid", 9.4], ["tramCab", 12.2, true]],
   },
   train: {
@@ -501,7 +502,12 @@ function addSample(v, s, inside) {
   v.lastRx = Date.now();
   if (rail != null) {
     // Sijainti raiteelle; raidekohta tarvitaan, jos liikettä pitää jatkaa ilman uutta sijaintia.
-    const p = snap(s.x, s.y, rail, v.way);
+    // Menosuunta on liikkeessä HFP:n suunta; seisovalle jää edellinen, jottei se vaihda raidetta.
+    let dir = null;
+    if (KINDS[v.kind].right) {
+      dir = s.hdg != null && (s.spd > 1 || !v.heading) ? [Math.sin(s.hdg * D2R), Math.cos(s.hdg * D2R)] : v.heading;
+    }
+    const p = snap(s.x, s.y, rail, v.way, dir);
     if (p) { s.x = p.x; s.y = p.y; s.pos = p; v.way = p.way; }
   } else if (KINDS[v.kind].road && !(last && s.t <= last.t)) keepRight(v, s);
   if (last) {
@@ -668,7 +674,7 @@ function advance(v, wall, k) {
     v.x += (tx - v.x) * k; v.y += (ty - v.y) * k;
   }
   if (rail != null) {
-    const p = snap(v.x, v.y, rail, v.way);
+    const p = snap(v.x, v.y, rail, v.way, KINDS[v.kind].right ? v.heading : null);
     if (p) { v.x = p.x; v.y = p.y; v.pos = p; v.way = p.way; }
   }
   if (KINDS[v.kind].grade) updateRailZ(v);

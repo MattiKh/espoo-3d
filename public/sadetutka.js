@@ -29,8 +29,8 @@ const DEM = (z, x, y) => `https://tiles.mapterhorn.com/${z}/${x}/${y}.webp`;
 const REGION = [[22.9, 59.4], [26.6, 61.0]]; // kartan rajat (maxBounds) ja reunus viistoja näkymiä varten
 const GRID = 1000, GRID_E = 0, GRID_N = 0; // m: tutkan ruudun koko ja ruutujen reunat (mod GRID) TM35FIN:ssä
 const STEP = 500; // m: verkon väli
-const LIFT = 90; // m maanpinnan yläpuolella
-const OPACITY = [0.3, 0.5]; // pinnan peittävyys heikoimmassa ja voimakkaimmassa sateessa
+const LIFT = 60; // m maanpinnan yläpuolella
+const OPACITY = [0.2, 0.35]; // pinnan peittävyys heikoimmassa ja voimakkaimmassa sateessa
 const DROP_OPACITY = 0.9; // pisaran peittävyys
 // Voimakkuus (mm/h) välille 0…1 logaritmisesti: tekstuurissa ja väriskaalassa.
 const MM_MIN = 0.07, MM_MAX = 80;
@@ -46,6 +46,8 @@ const RAIN_MIN = 0.07;
 // Pisarat: solun koko näytöllä (px) kameran kohdalla, ajelehtiminen silloin, kun sateen liikettä ei
 // tiedetä (px/s ja suunta), ja kuvion jakso (m), jonka monikertoina solut ja siirtymä pysyvät paikallaan.
 const GRAIN_PX = 7, DRIFT_PX = 7, DRIFT_DIR = [Math.cos(-20 * Math.PI / 180), Math.sin(-20 * Math.PI / 180)], PERIOD = 8192;
+// Pienin solu (m) ja suurin suurennus, jolla sadepinta (kameraa maanpintaa lähempänä) näkyy lähikuvassa.
+const GRAIN_MIN = 0.25, NEAR_MAX = 4;
 const ANIMATE_ZOOM = 9; // tätä kauempaa pisaroita ei näy, joten karttaa ei piirretä niiden takia jatkuvasti
 // Lukemat: väli näytöllä (px, tutkan ruudukon kahden potenssin monikertoina), tekstirivin korkeus
 // (px; teksti on noin 60 % rivistä), kaukaisin zoomaus ja enimmäismäärä.
@@ -741,7 +743,12 @@ export function createRadar(map, { layer, visible = true, attribution }) {
     const dt = lastNow ? Math.min(0.2, Math.max(0, (ctx.now - lastNow) / 1000)) : 0;
     lastNow = ctx.now;
     uniforms.uTime.value = (ctx.now / 1000) % 3600;
-    const L = Math.log2(Math.max(1, GRAIN_PX * mpp)), g0 = 2 ** Math.min(11, Math.floor(L));
+    // Sadepinta on LIFT m maanpinnan yläpuolella, joten lähikuvassa se on kameraa selvästi lähempänä
+    // kuin maanpinta, ja pisarat näkyisivät suurennettuina (kameran korkeus / korkeus sadepinnasta).
+    // Solun koko lasketaan siksi sadepinnan mittakaavasta.
+    const camH = map.transform.cameraToCenterDistance * mpp * Math.cos(map.getPitch() * D2R);
+    const near = camH / Math.max(camH - LIFT, camH / NEAR_MAX);
+    const L = Math.log2(Math.max(GRAIN_MIN, (GRAIN_PX * mpp) / near)), g0 = 2 ** Math.min(11, Math.floor(L));
     uniforms.uGrain.value = g0;
     // Koosta toiseen vaihdetaan vain lyhyellä zoomausvälillä, sillä vaihdon aikana molemmat kuviot
     // näkyvät puoliksi ja pisarat sulautuvat pintaan.

@@ -35,8 +35,8 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
   `?puut=0`). Aiemmin pohjana oli Espoon ilmakuva (vuodet 1976–2024); se poistettiin, kun
   pelillinen maasto kattoi koko Espoon.
 - Sadetutka (Ilmatieteen laitos) näyttää sateen voimakkuuden (mm/h) pyöreäreunaisina alueina
-  läpikuultavana värikerroksena 90 m maanpinnan yläpuolella (`public/sadetutka.js`). Pinnan peittävyys
-  on heikossa sateessa 30 % ja kasvaa voimakkaassa 50 %:iin.
+  läpikuultavana värikerroksena 60 m maanpinnan yläpuolella (`public/sadetutka.js`). Pinnan peittävyys
+  on heikossa sateessa 20 % ja kasvaa voimakkaassa 35 %:iin.
   Tutkakuva on Ilmatieteen laitoksen usean tutkan yhdistelmä (`radar_finland_cappi_rate`, CAPPI
   600 m:n korkeudella), 1 km:n ruudukko TM35FIN-koordinaatistossa; se haetaan WMS:stä kerran koko
   kartan alueelta niin, että yksi kuvapiste on yksi tutkan ruutu. Aiemmin käytetty taso
@@ -62,7 +62,9 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
   sateen värisiä ja 90 % peittäviä, joten ne erottuvat läpikuultavasta pinnasta, ja voimakkaassa
   sateessa niitä on tiheämmässä. Pisaran koko on näytöllä lähes vakio (solun koko kahden potenssein;
   koosta toiseen liu'utaan vain lyhyellä zoomausvälillä, jottei pisaroita ole puoliksi kahdessa
-  koossa), ja kauempana olevat häivytetään, jottei kuvio välky. Pisaroiden takia kartta piirretään jatkuvasti, kun sadetta on ja
+  koossa), ja kauempana olevat häivytetään, jottei kuvio välky. Koko lasketaan sadepinnan
+  mittakaavasta: lähikuvassa sadepinta on kameraa selvästi lähempänä kuin maanpinta, joten pisarat
+  näkyisivät muuten suurennettuina (esim. 120 m korkeudelta kaksinkertaisina). Pisaroiden takia kartta piirretään jatkuvasti, kun sadetta on ja
   zoomaus on vähintään 9 (yleensä niin tehdään joka tapauksessa ajoneuvojen takia).
   Sadealueen päällä on voimakkuuden lukemia (esim. "2 mm/h") sateen värisinä läpikuultavina teksteinä
   tummalla reunuksella. Lukemat ovat noin 280 kuvapisteen välein tutkan ruudukossa (väli vaihtuu
@@ -365,6 +367,12 @@ Espoossa tai Kauniaisissa tai enintään 300 metrin päässä niiden rajasta.
 - Junat, metrot ja raitiovaunut pidetään raiteilla (`public/rails.js`). Sijainti siirretään
   lähimmälle samanlajiselle raiteelle, ja edellisellä raiteella pysymistä suositaan, jottei juna
   hypi rinnakkaisten raiteiden välillä. Uuden junan vaunut asetetaan heti raidetta pitkin.
+- Raitiovaunu kulkee kaksiraiteisella osuudella menosuunnan oikeanpuoleisella raiteella. Raiteiden
+  väli (mediaani noin 3,2 m) on GPS-sijainnin tarkkuutta pienempi, joten lähin raide oli noin puolet
+  ajasta vastaantulijoiden. Sijainti siirretään siksi lähimmän raiteen viereiseen, alle 6 m oikealla
+  kulkevaan rinnakkaiseen raiteeseen, jos sellainen on. Menosuunta on liikkeessä HFP:n suunta;
+  seisovalle jää edellinen, joten se ei vaihda raidetta pysäkillä. Kohinaisilla sijainneilla
+  (keskihajonta 2–5 m) oikea raide valitaan 99 %:ssa kohdista.
 - Bussit kulkevat ajoradan oikealla puolella (`public/roads.js`). HFP:n GPS-sijainti on usein tien
   keskellä tai vastaantulevien kaistalla (noin viidesosa sijainneista on keskilinjan väärällä
   puolella), joten jokainen sijainti siirretään sivusuunnassa lähimmälle menosuuntaan sopivalle
@@ -1219,4 +1227,4 @@ python3 scripts/maastokorjaus.py
 - `public/liikennelaskurit.js`: liikennelaskurit: autojen LAM-pisteet (Digitraffic, MQTT) ja Espoon pyöräily- ja jalankulkulaskurit
 - `public/lam.js`: LAM-pisteiden mittaukset yhteisenä syötteenä (yksi MQTT-yhteys liikennelaskureille ja liikennemallille)
 - `public/liikennemalli.js`: mallinnettu autoliikenne kaikilla ajoteillä: LAM-ohjattu liikennemäärien sovitus, autojen simulointi kaistoittain, risteykset ja piirto lähikuvassa
-- `public/sadetutka.js`: sadetutka pyöreäreunaisina alueina 90 m maanpinnan yläpuolella (three.js): oma väriskaala, pisarat ja voimakkuuden lukemat
+- `public/sadetutka.js`: sadetutka pyöreäreunaisina alueina 60 m maanpinnan yläpuolella (three.js): oma väriskaala, pisarat ja voimakkuuden lukemat
