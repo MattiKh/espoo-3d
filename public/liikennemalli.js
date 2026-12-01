@@ -1078,17 +1078,19 @@ function computeHeights(map, L, ctx) {
   // Mukaan edeltäjän loppu ja seuraajan alku (vilkkaimmat), jotta lyhyen ajoradan profiili päätetään
   // ympäristön mukaan eikä laskentajärjestys vaikuta (esim. ajorata, jonka puolet on risteävän sillan alla).
   // Yhteys jatkuu ketjuna vilkkaimpia edeltäjiä ja seuraajia pitkin, kunnes CONTEXT täyttyy.
-  // Ketju katkeaa kehään (esim. liikenneympyrä) tai 30 ajoradan jälkeen (lyhyet ajoradat).
+  // Ketju katkeaa kehään (esim. liikenneympyrä), tunnelin suulle (tunnelin kohdalla maastomalli on sen
+  // päällä, ja se veti tunnelin suulle tulevan tien kohti tunnelin kattoa) tai 30 ajoradan jälkeen
+  // (lyhyet ajoradat).
   const back = [], ahead = [], span = L.kind <= 1 ? CONTEXT : CONTEXT_STREET, seen = new Set([L]);
   for (let X = L, d = 0, k = 0; d < span && k < 30; k++) {
     X = X.prev.reduce((a, p) => (!a || p.flow > a.flow ? p : a), null);
-    if (!X || seen.has(X)) break;
+    if (!X || seen.has(X) || X.tunnel !== L.tunnel) break;
     seen.add(X);
     for (let sx = X.len - HEIGHT_STEP; sx > 0 && d < span; sx -= HEIGHT_STEP, d += HEIGHT_STEP) back.push([X, sx]);
   }
   for (let X = L, d = 0, k = 0; d < span && k < 30; k++) {
     X = X.next.reduce((a, x) => (!a || x.flow > a.flow ? x : a), null);
-    if (!X || seen.has(X)) break;
+    if (!X || seen.has(X) || X.tunnel !== L.tunnel) break;
     seen.add(X);
     for (let sx = HEIGHT_STEP; sx < X.len && d < span; sx += HEIGHT_STEP, d += HEIGHT_STEP) ahead.push([X, sx]);
   }
@@ -1201,38 +1203,43 @@ function computeHeights(map, L, ctx) {
 // Liitokset: ajoradat kohtaavat solmussa samalla korkeudella. Solmun korkeus valitaan sen ajoratojen
 // omista sovitetuista päistä (fit) ja solmun kohdan pinnoista (maastomalli, maa nostetun sillan alla,
 // 3D-sillan tai kantakartan kansi): pää saa tuen ajoradoilta, joiden pää on JOIN_TOL sisällä (paino
-// ajoradan pituus, sillalla kaksinkertainen; tunneli vain, jos muuta ei ole), ja kaikilta, jos se on
-// pinnalla; pelkkä pinta saa kolme neljäsosaa kaikkien tuesta. Siten lyhyen tai sillan päässä kelluvan
-// ajoradan pää ei siirrä solmua, ja jos ajoratojen päät ovat eri tasoilla eikä kumpikaan ole pinnalla,
-// solmu on pinnalla. Tasatilanteessa lähempänä päiden keskiarvoa. Solmun korkeus on tukevien päiden
-// painotettu keskiarvo (pelkän pinnan tapauksessa pinta), ja solmun ajoratojen profiilit taivutetaan
+// ajoradan pituus, sillalla kaksinkertainen), ja kaikilta, jos se on pinnalla; pelkkä maanpinta saa kolme
+// neljäsosaa kaikkien tuesta. Siten lyhyen tai sillan päässä kelluvan ajoradan pää ei siirrä solmua, ja jos
+// ajoratojen päät ovat eri tasoilla eikä kumpikaan ole pinnalla, solmu on maanpinnalla (esim. jyrkän kadun
+// mäen harja, jota kaltevuusrajattu sovitus ei saavuta). Sillan kohdalla (kansi tai nostetun kannen alla
+// maa) pinnat tukevat vain niihin osuvia päitä, sillä taso voi olla kumpi tahansa: sillan alittavan kadun
+// solmu nousi kannelle (Puolikkotie Piispansillan alla 8 m). Tunnelin päätä käytetään vain, jos solmussa
+// ei ole muita: tunnelin sovitus seuraa sen päällä olevaa maastoa, ja kannen kohdalla tunnelin pää nosti
+// suun solmun 7 m. Tasatilanteessa lähempänä päiden keskiarvoa. Solmun korkeus on tukevien päiden
+// painotettu keskiarvo (pelkän maanpinnan tapauksessa pinta), ja solmun ajoratojen profiilit taivutetaan
 // siihen (joinShape). Tunnelien välisessä solmussa pintoja ei käytetä (maastomalli on tunnelin päällä).
 function joinNode(map, v, ctx) {
-  const ends = [];
+  const ends = [], open = nodeLinks[v].some((X) => X.fit && !X.tunnel);
   for (const X of nodeLinks[v]) {
-    if (X.fit) ends.push([X.a === v ? X.fit[0] : X.fit[X.fit.length - 1], X.tunnel ? 1e-3 : clamp(X.len, 2, 200) * (X.bridge ? 2 : 1)]);
+    if (X.fit && !(open && X.tunnel)) ends.push([X.a === v ? X.fit[0] : X.fit[X.fit.length - 1], clamp(X.len, 2, 200) * (X.bridge ? 2 : 1)]);
   }
-  const surf = [];
-  if (nodeLinks[v].some((X) => X.fit && !X.tunnel)) {
+  const surf = []; // [korkeus, maanpinta ilman siltaa]
+  if (open) {
     const X0 = nodeLinks[v][0], k = X0.a === v ? 0 : X0.n - 1, lon = lonOf(X0.x[k]), lat = latOf(X0.y[k]);
     const q = map.queryTerrainElevation([lon, lat]), raw = rawElevationAt(lon, lat), top = deckHeightAt(lon, lat);
-    if (q != null) surf.push(q + ctx.centerElev);
-    if (raw != null) surf.push(raw * ctx.exag);
-    if (top != null) surf.push(top * ctx.exag);
-    for (const d of gameDecksAt(lon, lat)) if (d.k === "tie") surf.push(d.z * ctx.exag);
+    const decks = gameDecksAt(lon, lat).filter((d) => d.k === "tie");
+    if (q != null) surf.push([q + ctx.centerElev, raw == null && top == null && !decks.length]);
+    if (raw != null) surf.push([raw * ctx.exag, false]);
+    if (top != null) surf.push([top * ctx.exag, false]);
+    for (const d of decks) surf.push([d.z * ctx.exag, false]);
   }
   const tol = JOIN_TOL * ctx.exag, total = ends.reduce((a, [, w]) => a + w, 0);
   const mean = ends.reduce((a, [e, w]) => a + e * w, 0) / total;
   let z = NaN, best = 0;
-  for (const [e, own] of [...ends.map(([e]) => [e, true]), ...surf.map((h) => [h, false])]) {
+  for (const [e, own, ground] of [...ends.map(([e]) => [e, true, false]), ...surf.map(([h, g]) => [h, false, g])]) {
     let w = 0, sum = 0;
     for (const [f, wf] of ends) {
       if (Math.abs(f - e) > tol) continue;
       w += wf;
       sum += wf * f;
     }
-    const onSurf = own ? surf.some((h) => Math.abs(h - e) <= tol) : true;
-    const support = w + (onSurf ? (own || w > 0 ? total : 0.75 * total) : 0), at = w > 0 ? sum / w : e;
+    const onSurf = own ? surf.some(([h]) => Math.abs(h - e) <= tol) : true;
+    const support = w + (onSurf ? (own || w > 0 ? total : ground ? 0.75 * total : 0) : 0), at = w > 0 ? sum / w : e;
     if (support > best + 1e-9 || (support > best - 1e-9 && Math.abs(at - mean) < Math.abs(z - mean))) { best = support; z = at; }
   }
   nodeZ[v] = z;

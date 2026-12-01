@@ -888,12 +888,22 @@ liikennettä on nyt tavalliseen verrattuna.
   10 % (korostettuna; todellisuudessa noin 7 %), ja yksittäinen kohta voi vetää profiilia enintään
   3 m, joten esimerkiksi Leppävaarassa Turunväylän leveän eritasoliittymän alla maastomallin
   kansikorkeus ei nosta Kehä I:tä mäelle. Sovituksessa on mukana 300 m edeltäjää ja seuraajaa, jotta
-  lyhyen ajoradan korkeus päätetään ympäristön mukaan, ja lopuksi tien pystykaarevuus rajataan.
+  lyhyen ajoradan korkeus päätetään ympäristön mukaan, mutta ei tunnelin suun yli (tunnelin kohdalla
+  maastomalli on sen päällä), ja lopuksi tien pystykaarevuus rajataan.
   Toisiinsa liittyvät ajoradat kohtaavat samalla korkeudella: solmun korkeus valitaan sen ajoratojen
   sovitetuista päistä ja solmun kohdan pinnoista (maastomalli, maa nostetun kannen alla, 3D-sillan tai
   kantakartan kansi). Pää saa tuen ajoradoilta, joiden pää on 0,6 m:n sisällä (paino ajoradan pituus,
   sillalla kaksinkertainen), ja kaikilta, jos se on pinnalla, joten lyhyen tai kelluvan ajoradan pää
-  ei siirrä solmua. Ajoradan profiili taipuu päistään solmun korkeuteen enintään 8 %:n rampilla
+  ei siirrä solmua. Jos päät ovat eri tasoilla eikä yksikään ole pinnalla, solmu on maanpinnalla (esim.
+  jyrkän kadun mäen harja, jota enintään 10 %:n kaltevuuteen rajattu sovitus ei saavuta), mutta sillan
+  kohdalla, jossa taso voi olla kansi tai sen alla oleva maa, päät ratkaisevat: sillan alittavan
+  Puolikkotien solmu oli Piispansillan kannella 8 m sovitettuja päitä ylempänä. Tunnelin suulla
+  tunnelin pää ei vaikuta solmuun. Aiemmin Kehä I:n ja Kehä II:n tunnelien suulle tulevien ajoratojen
+  sovitus nousi kohti tunnelin päällä olevaa maastoa jopa 10 m tien yläpuolelle: tie kohosi suulle
+  (Kehä II 9 m, Keilaniemen tunneli 5 m) tai suun solmuun tuli kuoppa (Kehä I Leppävaarassa 9 m). Koko
+  Espoon 12 611 solmusta 6 oli yli 3 m kaikkien siihen liittyvien päiden ulkopuolella, nyt 3 (jyrkkien
+  katujen harjat, joissa solmu on maastossa), ja 32 solmua muuttui, enimmäkseen tunnelien suilla.
+  Ajoradan profiili taipuu päistään solmun korkeuteen enintään 8 %:n rampilla
   (15–120 m), ja kaistan nosto solmussa on enintään solmun muiden ajoratojen nosto. Aiemmin kukin
   ajorata sovitettiin erikseen: Matinkylässä, Leppävaarassa ja Keilaniemessä (799–1 357 liitosta)
   päät erosivat yli metrin 12–25 liitoksessa (selaimessa Piispansillalla jopa 11 m korostettuna), ja
