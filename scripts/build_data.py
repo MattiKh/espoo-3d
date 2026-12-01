@@ -2463,6 +2463,11 @@ TRAFFIC_KAVL_REACH = 20.0  # m: Espoon liikennemäärä kytketään näin lähel
 TRAFFIC_TOL = 0.5  # m: ajoradan muodon yksinkertaistus
 TRAFFIC_SIDE = 25.0  # m: liittymässä tien puoli katsotaan näin kaukaa solmusta
 TRAFFIC_STOP = 3.0  # m: pysäytysviiva näin paljon ennen liikennevalojen solmua
+# Valojen tolpat (traffic_signal_poles): tolppa TRAFFIC_POLE_GAP m ajoradan reunan ulkopuolella, kun reuna on
+# enintään TRAFFIC_POLE_REACH m oikeanpuoleisimman kaistan keskeltä; vasen tolppa korokkeella, joka on enintään
+# TRAFFIC_ISLAND_REACH m vasemmanpuoleisimman kaistan reunasta. Pysäytysviiva TRAFFIC_CROSSWALK_STOP m ennen
+# suojatien keskilinjaa (suojatie on 3 m leveä).
+TRAFFIC_POLE_GAP, TRAFFIC_POLE_REACH, TRAFFIC_ISLAND_REACH, TRAFFIC_CROSSWALK_STOP = 0.6, 10.0, 3.0, 3.0
 TRAFFIC_BUS_STOP_REACH = 25.0  # m: bussipysäkki kytketään ajorataan, jonka oikeasta reunasta se on enintään näin kaukana
 TRAFFIC_PARK_REACH = 40.0  # m: pysäköintialue kytketään kadun ajoradoille, jotka ovat näin lähellä sen reunaa
 TRAFFIC_PARK_LINKS = 4  # kytkentöjä enintään pysäköintialuetta kohden (lähimmät ajoradat)
@@ -3187,6 +3192,188 @@ def traffic_bus_stops(links):
     return sorted(out)
 
 
+class LandcoverAt:
+    """Maanpeiteluokka (luokka + 1, 0 = ei tietoa) paikallisessa pisteessä (x, y) tarkoista luokkaruuduista
+    (build_landcover); ruudut luetaan tarvittaessa."""
+
+    def __init__(self):
+        with open(os.path.join(PUBLIC_DATA, "maanpeite.json"), encoding="utf-8") as fh:
+            flat = json.load(fh)["tasaiset"].get(str(LANDCOVER_ZOOM), [])
+        self.flat = {(flat[i], flat[i + 1]): flat[i + 2] for i in range(0, len(flat), 3)}
+        self.tiles = {}
+
+    def __call__(self, x, y):
+        import numpy as np
+        from PIL import Image
+        n = 2 ** LANDCOVER_ZOOM
+        X, Y = merc_unit(24.7 + x / 55462.0, 60.2 + y / 111415.0)
+        tx, ty = int(X * n), int(Y * n)
+        t = self.tiles.get((tx, ty))
+        if t is None:
+            path = os.path.join(TILES, "maanpeite", str(LANDCOVER_ZOOM), str(tx), f"{ty}.webp")
+            t = np.asarray(Image.open(path).convert("RGB"))[..., 0].copy() if os.path.exists(path) else self.flat.get((tx, ty), 0)
+            self.tiles[(tx, ty)] = t
+        if isinstance(t, int):
+            return t
+        px = t.shape[0]
+        return int(t[min(px - 1, int((Y * n - ty) * px)), min(px - 1, int((X * n - tx) * px))])
+
+
+def traffic_signal_poles(links, where, signals):
+    """Liikennevalojen pysäytysviivat ja opastinten tolpat piirretyn ajoradan ulkopuolelle (signals:
+    [(ajorata, pysäytysviiva m, valosolmu)]). OSM:ssä valosolmu on usein risteyksen keskellä tai
+    tulosuunnan pysäytysviivalla ilman suuntaa, jolloin se koskee myös risteyksestä poistuvia.
+    - Poistumissuunnan valo jätetään pois: sama solmu on vastakkaisen ajoradan valo, ja ajorata alkaa
+      enintään 25 m ennen sitä risteyksestä, johon tulee valo-ohjattu ajorata myös muulta suunnalta.
+    - Suojatien jälkeen oleva pysäytysviiva siirretään TRAFFIC_CROSSWALK_STOP m ennen suojatietä
+      (kantakartan aineiston suojatiet, build_landcover_lines), jos suojatie on enintään 10 m viivan takana
+      (risteyksen lähellä 16 m). Risteyksen keskellä oleva viiva, jonka kohdalla ajoradan reuna on levennyt
+      yli 3 m (risteävä tie tai kulman kaari), siirretään kohtaan, jossa reuna on vielä tavallinen.
+    - Oikea tolppa on TRAFFIC_POLE_GAP m ajoradan reunan ulkopuolella: reuna on ensimmäinen kantakartan
+      ajoradan reunaviiva tai maanpeitteen (build_landcover) tien raja oikeanpuoleisimman kaistan reunasta
+      ulospäin. Vasen tolppa (risteysalueen läpi vasemmalle kääntyvien nuoliopastin) on korokkeella, jos
+      vasemmanpuoleisimman kaistan vieressä on muuta kuin tietä.
+    Palauttaa [[ajorata, pysäytysviiva (dm), valosolmu, oikea tolppa, vasen tolppa tai None], ...]; tolpat
+    desimetreinä keskilinjasta oikealle (None, jos reunaa ei löytynyt)."""
+    import bisect
+    land = LandcoverAt() if os.path.exists(os.path.join(PUBLIC_DATA, "maanpeite.json")) else None
+    road = (LANDCOVER_CLASSES.index("paallystamaton_tie") + 1, LANDCOVER_CLASSES.index("paallystetty_tie") + 1)
+    lines = {"ajorata": [], "suojatie": []}
+    path = os.path.join(OUT, "pelimaasto_kanta.geojson")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            for row in fh:  # kohde riviä kohden
+                if '"k":"ajorata"' in row or '"k":"suojatie"' in row:
+                    f = json.loads(row)
+                    lines[f["properties"]["k"]].append([local_xy(*p) for p in f["geometry"]["coordinates"]])
+    else:
+        log("  data/pelimaasto_kanta.geojson puuttuu (pelimaasto): valojen tolpat vain maanpeitteen mukaan")
+    curbs, walks = segment_grid(lines["ajorata"]), segment_grid(lines["suojatie"])
+    arms = collections.defaultdict(set)
+    for l in links:
+        arms[l["ids"][0]].add(l["ids"][-1])
+        arms[l["ids"][-1]].add(l["ids"][0])
+    cum = {}
+
+    def along(k):
+        if k not in cum:
+            acc = [0.0]
+            for (ax, ay), (bx, by) in zip(links[k]["pts"], links[k]["pts"][1:]):
+                acc.append(acc[-1] + math.hypot(bx - ax, by - ay))
+            cum[k] = acc
+        return cum[k]
+
+    def frame(k, s):
+        """Kohta matkalla s ja normaali oikealle."""
+        acc, pts = along(k), links[k]["pts"]
+        j = max(0, min(len(acc) - 2, bisect.bisect_right(acc, s) - 1))
+        (ax, ay), (bx, by) = pts[j], pts[j + 1]
+        ln = acc[j + 1] - acc[j] or 1.0
+        t = (s - acc[j]) / ln
+        return ax + (bx - ax) * t, ay + (by - ay) * t, (by - ay) / ln, -(bx - ax) / ln
+
+    def edge(k, s, lat0, side, start, reach):
+        """Ajoradan reuna kohdasta lat0 sivulle side (1 oikealle, -1 vasemmalle) välillä start–reach:
+        ensimmäinen reunaviiva tai vähintään 0,5 m muuta kuin tietä. Etäisyys lat0:sta tai None."""
+        x, y, nx, ny = frame(k, s)
+        x, y, nx, ny = x + nx * lat0, y + ny * lat0, nx * side, ny * side
+        best, mid = reach, (start + reach) / 2
+        for (ax, ay), (bx, by) in curbs(x + nx * mid, y + ny * mid, reach - mid + 1):
+            ex, ey = bx - ax, by - ay
+            den = nx * ey - ny * ex
+            if den:
+                t = ((ax - x) * ey - (ay - y) * ex) / den
+                u = ((ax - x) * ny - (ay - y) * nx) / den
+                if start <= t < best and 0 <= u <= 1:
+                    best = t
+        if land:
+            d, off = start, 0
+            while d < best:
+                off = 0 if land(x + nx * d, y + ny * d) in road else off + 1
+                if off == 2:
+                    best = d - 0.25
+                    break
+                d += 0.25
+        return best if best < reach else None
+
+    def crosswalks(k):
+        out, acc = [], 0.0
+        for (ax, ay), (bx, by) in zip(links[k]["pts"], links[k]["pts"][1:]):
+            dx, dy = bx - ax, by - ay
+            ln = math.hypot(dx, dy)
+            for (cx, cy), (ex, ey) in walks((ax + bx) / 2, (ay + by) / 2, ln / 2 + 1):
+                fx, fy = ex - cx, ey - cy
+                den = dx * fy - dy * fx
+                if den:
+                    t = ((cx - ax) * fy - (cy - ay) * fx) / den
+                    u = ((cx - ax) * dy - (cy - ay) * dx) / den
+                    if 0 <= t <= 1 and 0 <= u <= 1:
+                        out.append(acc + t * ln)
+            acc += ln
+        return out
+
+    def widened(k, s0, lat0, side):
+        """Pysäytysviiva kohtaan, jossa ajoradan reuna sivulla side on vielä tavallinen (enintään 0,8 m
+        lähimmän 30 m:n kapeinta kohtaa leveämpi), jos se on viivan kohdalla yli 3 m levennyt; muuten None."""
+        prof = []
+        for s in (s0 - i for i in range(31)):
+            if s < 0:
+                break
+            e = edge(k, s, lat0, side, 0.0, 25.0)
+            prof.append((s, 25.0 if e is None else e))
+        base = min(e for _, e in prof)
+        if prof[0][1] <= base + 3:
+            return None
+        return next((s - 1.0 for s, e in prof if e <= base + 0.8), None)
+
+    have = {(k, nid) for k, _, nid in signals}
+
+    def approaches(k2, nid2, j):
+        """Valo nid2 ajoradalla k2 on enintään 40 m solmusta j, ja ajorata jatkuu kohti sitä."""
+        (jx, jy), (x, y), (ex, ey) = where[j], where[nid2], links[k2]["pts"][-1]
+        d = math.hypot(x - jx, y - jy)
+        return d <= 40 and math.hypot(ex - jx, ey - jy) < d
+
+    out, count = [], collections.Counter()
+    for k, s0, nid in signals:
+        l = links[k]
+        p = l["pari"]
+        if s0 < 25 and p is not None and (p, nid) in have and any(
+                n2 != nid and k2 not in (k, p) and approaches(k2, n2, l["ids"][0]) for k2, _, n2 in signals):
+            count["poistuva"] += 1
+            continue
+        w, o0, length = l["leveys"], l["o0"], along(k)[-1]
+        s, to_end = s0, length - s0
+        back = 16.0 if to_end < 15 else 10.0
+        behind = [c for c in crosswalks(k) if s0 - back <= c <= s0 + 1.5]
+        if behind:
+            s = max(min(1.0, s0), min(behind) - TRAFFIC_CROSSWALK_STOP)
+            count["suojatie"] += 1
+        elif to_end < 15 and len(arms[l["ids"][-1]]) >= 3:
+            moved = [widened(k, s0, o0, 1)] + ([widened(k, s0, o0 - (l["kaistat"] - 1) * w, -1)] if to_end < 6 else [])
+            moved = [v for v in moved if v is not None]
+            if moved:
+                s = max(min(1.0, s0), length - 35.0, min(moved))  # risteysalue alkaa enintään 40 m ennen loppua
+                count["risteys"] += 1
+        e = edge(k, s, o0, 1, w / 2 - 0.3, TRAFFIC_POLE_REACH)
+        right = None if e is None else o0 + max(w / 2 + 0.4, e + TRAFFIC_POLE_GAP)
+        lo = o0 - (l["kaistat"] - 1) * w
+        e = edge(k, s, lo, -1, w / 2 - 0.3, w / 2 + TRAFFIC_ISLAND_REACH)
+        left = None
+        if e is not None and land:
+            d = max(w / 2 + 0.4, e + TRAFFIC_POLE_GAP)
+            x, y, nx, ny = frame(k, s)
+            if land(x + nx * (lo - d), y + ny * (lo - d)) not in road:
+                left = lo - d
+        count["reuna"] += right is not None
+        count["koroke"] += left is not None
+        out.append([k, round(s * 10), nid, None if right is None else round(right * 10), None if left is None else round(left * 10)])
+    log(f"  valot: {count['poistuva']} poistumissuunnan valoa pois, pysäytysviiva ennen suojatietä {count['suojatie']} "
+        f"ja risteyksen reunasta {count['risteys']}, tolppa ajoradan reunan mukaan {count['reuna']}/{len(out)}, "
+        f"vasen tolppa korokkeella {count['koroke']}")
+    return out
+
+
 def build_traffic_model():
     """Liikennemallin aineisto (public/data/liikennemalli.json, public/liikennemalli.js).
 
@@ -3197,7 +3384,8 @@ def build_traffic_model():
     erotuksina edellisestä.
     jatkot: tie → [[seuraava tie, [kaista → seuraavan kaista tai -1]], ...] (traffic_lane_maps).
     solmut: 1, jos solmuun liittyy muita ajoteitä (liikenne voi tulla tai lähteä), muuten 0.
-    valot: [[tie, pysäytysviivan matka tien alusta (dm), solmun tunnus]].
+    valot: [[tie, pysäytysviivan matka tien alusta (dm), solmun tunnus, oikean tolpan ja vasemman tolpan
+    (korokkeella) siirto keskilinjasta oikealle (dm) tai null]] (traffic_signal_poles).
     asemat: [{id, nimi, suunnat: [{tie, s (dm), kunta, vapaa (km/h), maara: [4 × 96], nopeus: [4 × 24],
     luokat: [4 × 72]} tai null]}]: tavalliset profiilit päivätyypeittäin (fi_daytype).
     maarat: [[tie, ajon./vrk suuntaan, aamuhuippu %, iltahuippu %, raskas %]] (traffic_volumes).
@@ -3243,7 +3431,8 @@ def build_traffic_model():
             acc += math.hypot(bx - ax, by - ay)
             nid = l["ids"][j + 1]
             if nid in signals and acc > TRAFFIC_STOP + 1 and signals[nid] != ("backward" if l["myota"] else "forward"):
-                valot.append([k, dm(acc - TRAFFIC_STOP), nid])
+                valot.append((k, acc - TRAFFIC_STOP, nid))
+    valot = traffic_signal_poles(links, where, valot)
     today = datetime.date.today()
     days = [d for d in (today - datetime.timedelta(days=i) for i in range(1, LAM_DAYS + 8)) if not fi_holiday(d)][:LAM_DAYS]
     stations = traffic_stations(links)

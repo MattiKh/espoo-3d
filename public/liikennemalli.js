@@ -52,6 +52,12 @@ const CURVE_MAX = 0.15;
 // Profiilin sovitus: suurin kaltevuus (korostettuna; teillä todellisuudessa enintään noin 7 %), yksittäisen
 // kohdan suurin veto (m; kannen ja maan ero on suurempi, joten väärä vaihtoehto ei vedä tietä) ja tasojen väli (m).
 const GRADE_MAX = 0.1, DATA_CAP = 3, BIN = 0.25;
+// m: sovitettu profiili saa alittaa maastomallin enintään tämän verran nostamatta (kumpare); suurempi
+// alitus on rakenne (esim. aineistosta puuttuva risteävä silta), jota tie ei nouse.
+const UNDERCUT = 1.5;
+// m: kaista nostetaan enintään näin paljon kaistojen keskikohdan profiilia ylemmäs, jos maastomalli on
+// kaistan kohdalla korkeammalla (keskikaiteen tai luiskan reuna, jonka korkeusmallin tarkkuus levittää kaistalle).
+const LANE_LIFT = 0.8;
 // m: edeltäjästä ja seuraajasta mukana sovituksessa (pääväylä: leveän eritasoliittymän alla kansi jatkuu
 // ~100 m; kadut ovat enimmäkseen maanpinnassa, joten niille riittää lyhyempi).
 const CONTEXT = 300, CONTEXT_STREET = 60;
@@ -60,6 +66,7 @@ const HEIGHT_RECHECK_STREET = 20000; // ms: katujen korkeudet lasketaan uudellee
 // (m/s², maaston korostus mukana), joten profiilin muutos tai liitos ei näy hyppynä. Tätä suurempi ero
 // (m) on aineiston korjaus (esim. siltaruutu latautui), ja auto siirretään heti, jottei se leiju.
 const VERTICAL_OMEGA = 6, VERTICAL_ACC = 1.5, VERTICAL_SNAP = 10;
+const VERTICAL_SINK = 0.1; // m: auto ei jää tätä enempää tien alle (profiili nousee tai ajoratojen liitos)
 const LIFT = 0.15; // m maanpinnan yläpuolella (kuten transit.js)
 const MODEL_EVERY = 60000; // ms: liikennemäärät ja nopeudet lasketaan uudelleen (LAM mittaa 1–5 min välein)
 const FRESH = 15 * 60000; // ms: tätä vanhempaa mittausta ei käytetä
@@ -214,7 +221,7 @@ function loadNetwork(d) {
       roundabout: !!(flags & 4), kavl: null, heavy: null, junction: null, creditLocal: Math.random(),
       name: name >= 0 ? d.nimet[name] : null, a, b, x, y, s, nx, ny, n, len, box: [x0, y0, x1, y1],
       next: [], prev: [], nextMap: new Map(), signals: [], zip: null, area: false, areaOf: null, lots: null, pair: null,
-      cars: Array.from({ length: lanes }, () => []), target: null, heightAt: 0, retryAt: 0,
+      cars: Array.from({ length: lanes }, () => []), target: null, lift: null, heightAt: 0, retryAt: 0,
       flow: 0, typical: 0, ratio: 1, speed: (limit / 3.6) * FREE, near: [], dirTo: null,
       inflow: 0, feedLanes: null, credit: Math.random(), lamV: null, lamW: 0,
       busLane: !!(flags & 8), blind: null, ahead: null, behind: null, busW: 0, busR: 0, busAt: 0,
@@ -250,8 +257,13 @@ function loadNetwork(d) {
   // kahteen pääsuuntaan: vahvimman tulosuunnan (kaistat × kapasiteetti) kanssa yhden- tai vastakkais-
   // suuntaiset (0) ja muut (1). Vihreä jaetaan liikennemäärien mukaan (splitSignals); valoryhmässä,
   // jossa sivusuunnalla ei ole valoja (esim. pelkkä suojatie), pääsuunnalla on vihreää 65 %.
-  const sigs = d.valot.map(([i, s, id]) => {
-    const L = links[i], sig = { L, s: s / 10, axis: 0, side: 0, group: null, moves: [], lefts: new Set(), hold: 0 };
+  // Tolppien siirto keskilinjasta oikealle (m) on aineistossa (ajoradan reunan ulkopuolella); null, jos
+  // reunaa ei löytynyt (oikea) tai vasemmalla ei ole koroketta.
+  const sigs = d.valot.map(([i, s, id, right = null, left = null]) => {
+    const L = links[i], sig = {
+      L, s: s / 10, axis: 0, side: 0, group: null, moves: [], lefts: new Set(), hold: 0,
+      right: right == null ? null : right / 10, left: left == null ? null : left / 10,
+    };
     L.signals.push(sig);
     return { L, sig, id, p: posOn(L, s / 10, 0, [0, 0]), t: tangentAt(L, s / 10) };
   });
@@ -355,7 +367,13 @@ function loadNetwork(d) {
       slots[3 * k + 1] = y / 10;
       slots[3 * k + 2] = row[3 * k + 2] * D2R;
     }
-    return { slots, cars: new Array(n).fill(null), joins: [], filled: false };
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let k = 0; k < n; k++) {
+      x0 = Math.min(x0, slots[3 * k]); x1 = Math.max(x1, slots[3 * k]);
+      y0 = Math.min(y0, slots[3 * k + 1]); y1 = Math.max(y1, slots[3 * k + 1]);
+    }
+    // demAt: hetki, jolloin alueen maastomalli viimeksi tarkentui (pysäköityjen korkeudet uudelleen).
+    return { slots, cars: new Array(n).fill(null), joins: [], filled: false, box: [x0 - 3, y0 - 3, x1 + 3, y1 + 3], demAt: 0 };
   });
   for (const [i, s, a] of park.kytkennat) {
     (links[i].lots ??= []).push([s / 10, lots[a]]);
@@ -788,22 +806,31 @@ function posOn(L, s, lat, out) {
 
 const laneLat = (L, lane) => L.o0 - lane * L.w;
 
-// Korkeus (absoluuttinen, maaston korostus mukana) matkalla s, tai null, jos sitä ei vielä ole.
-function heightOn(L, s) {
+// Korkeus (absoluuttinen, maaston korostus mukana) matkalla s ja sivusiirrolla lat (kaistan nosto,
+// computeHeights), tai null, jos sitä ei vielä ole.
+function heightOn(L, s, lat = null) {
   const h = L.target;
   if (!h) return null;
-  const f = clamp(s / HEIGHT_STEP, 0, h.length - 1), i = Math.floor(f), j = Math.min(h.length - 1, i + 1);
-  return h[i] + (h[j] - h[i]) * (f - i);
+  const f = clamp(s / HEIGHT_STEP, 0, h.length - 1), i = Math.floor(f), j = Math.min(h.length - 1, i + 1), u = f - i;
+  let z = h[i] + (h[j] - h[i]) * u;
+  if (L.lift && lat != null) {
+    const g = clamp((L.o0 - lat) / L.w, 0, L.lanes - 1), a = Math.floor(g), b = Math.min(L.lanes - 1, a + 1), v = g - a, n = h.length;
+    const at = (k, q) => L.lift[k * n + q];
+    z += (at(a, i) + (at(a, j) - at(a, i)) * u) * (1 - v) + (at(b, i) + (at(b, j) - at(b, i)) * u) * v;
+  }
+  return z;
 }
 
-// Korkeusvaihtoehdot pisteessä ([korkeus, haitta]): maastomalli; nostetun sillan kohdalla myös
-// alkuperäinen maanpinta (kannen alla kulkeva tie); ajoradan suuntaiset 3D-siltojen kannet (niiden
-// kohdalla maastomalli on auki); OSM:n sillalla kantakartan reunaviivojen kansi (3D-sillan ruutu ei
-// ehkä ole vielä ladattu). Maastomalli on ensisijainen. Jos ajorata ei ole silta mutta maastomalli
-// on vieressä olevan sillan kannen tasolla (kantakartta), maastomalliin on leivottu risteävän sillan
-// kansi: se jätetään pois, ja profiili jatkuu naapurikohdista. Null, jos maastomallia ei vielä ole.
+// Korkeusvaihtoehdot ajoradan kaistojen keskikohdassa ([korkeus, haitta]; kaksisuuntaisella tiellä
+// menosuunnan puolella, jottei rinteessä kulkevan tien sivukaltevuus jätä kaistoja maan alle):
+// maastomalli; nostetun sillan kohdalla myös alkuperäinen maanpinta (kannen alla kulkeva tie);
+// ajoradan suuntaiset 3D-siltojen kannet (niiden kohdalla maastomalli on auki); OSM:n sillalla
+// kantakartan reunaviivojen kansi (3D-sillan ruutu ei ehkä ole vielä ladattu). Maastomalli on
+// ensisijainen. Jos ajorata ei ole silta mutta maastomalli on vieressä olevan sillan kannen tasolla
+// (kantakartta), maastomalliin on leivottu risteävän sillan kansi: se jätetään pois, ja profiili
+// jatkuu naapurikohdista. Null, jos maastomallia ei vielä ole.
 function candidatesAt(map, L, s, centerElev, exag) {
-  const [x, y] = posOn(L, s, 0, [0, 0]), lon = lonOf(x), lat = latOf(y);
+  const [x, y] = posOn(L, s, L.o0 - ((L.lanes - 1) * L.w) / 2, [0, 0]), lon = lonOf(x), lat = latOf(y);
   const q = map.queryTerrainElevation([lon, lat]);
   if (q == null) return null;
   // Kansia haetaan vain sillalla tai kantakartan siltaviivan lähellä (3D-kansien haku on raskas).
@@ -904,7 +931,41 @@ function computeHeights(map, L, ctx) {
     }
     if (worst < 0.01) break;
   }
+  // Kumpare, jota kaarevuusraja ei seuraa, jättäisi tien maastomallin alle: enintään UNDERCUT alittavat
+  // kohdat nostetaan maastomallin tasolle, ja nosto vähenee molemmin puolin neljä kertaa kaarevuusrajaa
+  // jyrkemmin, jottei kapea kumpare nosta autoja leijumaan vierellään. Suuremman alituksen (rakenne)
+  // vieressä ei nosteta, sillä se on rakenteen reuna.
+  const fitted = out.slice(), under = Array.from({ length: n }, (_, j) => {
+    const dem = cands[pre + j].find(([, pen]) => pen === 0)?.[0];
+    return dem == null ? 0 : dem - fitted[j];
+  });
+  for (let j = 0; j < n; j++) {
+    const cap = UNDERCUT * ctx.exag;
+    if (under[j] < 0.05 * ctx.exag || under[j] > cap || under[j - 1] > cap || under[j + 1] > cap) continue;
+    for (let i = 0; i < n; i++) out[i] = Math.max(out[i], fitted[i] + under[j] - 2 * lim * (i - j) ** 2);
+  }
+  // Kaistojen nosto (LANE_LIFT): kaistan kohdalla maastomallin ja profiilin ero, kun maastomalli on
+  // kohdassa kelvollinen; ajoradan suunnassa suurin kolmesta peräkkäisestä, jottei nosto aaltoile.
+  let lift = null;
+  if (L.lanes > 1 && !L.bridge) {
+    const raw = new Float32Array(L.lanes * n), cap = LANE_LIFT * ctx.exag, p = [0, 0];
+    for (let i = 0; i < n; i++) {
+      if (!cands[pre + i].some(([, pen]) => pen === 0)) continue;
+      for (let k = 0; k < L.lanes; k++) {
+        posOn(L, Math.min(L.len, i * HEIGHT_STEP), laneLat(L, k), p);
+        const q = map.queryTerrainElevation([lonOf(p[0]), latOf(p[1])]), d = q == null ? 0 : q + ctx.centerElev - out[i];
+        if (d > 0.05 * ctx.exag && d <= cap) raw[k * n + i] = d;
+      }
+    }
+    if (raw.some((v) => v > 0)) {
+      lift = new Float32Array(L.lanes * n);
+      for (let k = 0; k < L.lanes; k++) {
+        for (let i = 0; i < n; i++) lift[k * n + i] = Math.max(raw[k * n + i], raw[k * n + Math.max(0, i - 1)], raw[k * n + Math.min(n - 1, i + 1)]);
+      }
+    }
+  }
   L.target = out;
+  L.lift = lift;
   L.heightAt = ctx.now;
   // Aiemmin lasketut seuraajat, joiden alku ei kohtaa tämän loppua, lasketaan uudelleen.
   for (const N of L.next) {
@@ -1380,6 +1441,9 @@ function updateBusGhosts(t) {
 const LOT_REACH = 60; // m: pysäköintialueen ruudut ovat enintään noin näin kaukana kytketystä ajoradasta
 const VIEW = RADIUS + 150, PARK_AHEAD = 300, PARK_FILL = [0.3, 0.7], PARK_SPEED = 3, PARK_AISLE = 5, PARK_NEAR = 70;
 const PARK_DRAW = 700; // m: pysäköidyt autot piirretään näin lähellä keskipistettä (kauempana ne ovat pieniä)
+// Pysäköidyn auton korkeus on maanpinta sen kohdalla: korkein keskikohdasta ja nurkista (puolileveys
+// PARK_HALF m), laskettuna piirtokerroittain enintään PARK_HEIGHT_MS ms.
+const PARK_HALF = 0.9, PARK_HEIGHT_MS = 1;
 const RESERVED = { reserved: true }; // ruutu varattu tulevalle autolle
 let lots = [], movers = [], viewRef = null;
 const viewPos = [0, 0];
@@ -2470,9 +2534,11 @@ function glowTexture() {
 const CAPS = { car: 4000, van: 800, truck: 400, semi: 400, tesla: 800, signal: 600 };
 const material = new THREE.MeshLambertMaterial({ vertexColors: true });
 const LIGHT_COLORS = ["#35e05a", "#ffc61a", "#ff3b30"].map(col); // vihreä, keltainen, punainen
-// Opastimet ovat todellista hieman suurempia (SIGNAL_SCALE), jotta ne erottuvat kartalla, ja ne ovat
-// SIGNAL_SIDE m ajoradan reunan ulkopuolella. Hehku on GLOW_PX kuvapistettä.
-const SIGNAL_SCALE = 1.5, SIGNAL_SIDE = 0.8, GLOW_PX = 12;
+// Opastimet ovat todellista hieman suurempia (SIGNAL_SCALE), jotta ne erottuvat kartalla. Tolppa on
+// aineiston mukaan ajoradan reunan ulkopuolella, tai SIGNAL_SIDE m oikeanpuoleisimman kaistan reunasta,
+// jos reunaa ei löytynyt. Nuoliopastimen tolppa on SIGNAL_PAIR m oikean tolpan takana ajoradan reunalla,
+// jos vasemmalla ei ole koroketta. Hehku on GLOW_PX kuvapistettä.
+const SIGNAL_SCALE = 1.5, SIGNAL_SIDE = 0.8, SIGNAL_PAIR = 1.2, GLOW_PX = 12;
 
 function instanced(geometry, cap, colored, mat = material) {
   const mesh = new THREE.InstancedMesh(geometry, mat, cap);
@@ -2570,6 +2636,22 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     }
   }
 
+  // Maastomalli tarkentuu ruutu kerrallaan: ladatun ruudun alueella ajoratojen korkeusprofiilit ja
+  // pysäköityjen autojen korkeudet lasketaan heti uudelleen (eikä vasta HEIGHT_RECHECK-välein), jottei
+  // karkeammasta ruudusta laskettu korkeus jätä autoja maan alle.
+  map.on("sourcedata", (e) => {
+    const t = e.coord?.canonical;
+    if (!t || !e.tile || e.sourceId !== map.getTerrain()?.source) return;
+    const n = 2 ** t.z, lat = (y) => Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n))) / D2R;
+    const x0 = ((t.x / n) * 360 - 180 - ORIGIN_LON) * M_LON, x1 = (((t.x + 1) / n) * 360 - 180 - ORIGIN_LON) * M_LON;
+    const y0 = (lat(t.y + 1) - ORIGIN_LAT) * M_LAT, y1 = (lat(t.y) - ORIGIN_LAT) * M_LAT;
+    const hit = ([bx0, by0, bx1, by1]) => bx0 < x1 && bx1 > x0 && by0 < y1 && by1 > y0;
+    for (const L of domain) if (L.target && hit(L.box)) L.heightAt = 0;
+    const now = performance.now();
+    for (const lot of lots) if (lot.filled && hit(lot.box)) lot.demAt = now;
+    queueAt = -Infinity;
+  });
+
   const m4 = new THREE.Matrix4(), tmp = [0, 0], tmp2 = [0, 0];
 
   function put(mesh, colorOf, wx, wy, wz, yaw, pitch, k) {
@@ -2597,7 +2679,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     }
     if (s < 0) s = Math.max(s, -5); // lyhyitä ajoratoja peräkkäin: jatketaan suoraan
     posOn(L, s, la, out);
-    const h = heightOn(L, clamp(s, 0, L.len));
+    const h = heightOn(L, clamp(s, 0, L.len), la);
     return h == null ? null : h;
   }
 
@@ -2619,7 +2701,8 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
 
   // Auton pystyliike: keskikohdan korkeus seuraa tien korkeutta zc jousena, jonka kiihtyvyys on rajattu
   // (VERTICAL_ACC). Tien nousunopeus (rajattu kaltevuuteen 12 %) on mukana, joten mäessä auto ei jää
-  // tiestä jälkeen, mutta profiilin muutos tai ajoratojen liitos tasoittuu. Palauttaa eron tiehen (m).
+  // tiestä jälkeen, mutta profiilin muutos tai ajoratojen liitos tasoittuu; tien alle auto jää enintään
+  // VERTICAL_SINK, eli tien noustessa se nousee heti mukana. Palauttaa eron tiehen (m).
   function verticalOffset(c, zc, ctx) {
     const dt = (ctx.now - (c.zAt ?? -Infinity)) / 1000;
     if (c.z == null || dt > 0.5 || Math.abs(zc - c.z) > VERTICAL_SNAP * ctx.exag) {
@@ -2631,6 +2714,10 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       c.vz += a * dt;
       c.z += c.vz * dt;
       c.zt = zc;
+      if (c.z < zc - VERTICAL_SINK * ctx.exag) {
+        c.z = zc - VERTICAL_SINK * ctx.exag;
+        c.vz = Math.max(c.vz, vt);
+      }
     }
     c.zAt = ctx.now;
     return c.z - zc;
@@ -2639,21 +2726,46 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
   const meshesFor = (c) => (c.type === 0 ? (c.model === "tesla" ? [meshes.tesla, meshes.teslaTrim] : [meshes.car, meshes.carTrim])
     : c.type === 1 ? [meshes.van, meshes.vanTrim] : [meshes.truckCab, meshes.truck]);
 
-  // Auto vapaaseen kohtaan (keskipiste, suunta ja maanpinnan korkeus).
-  function placeFree(c, x, y, hx, hy, z, ctx) {
+  // Auto vapaaseen kohtaan (keskipiste, suunta, maanpinnan korkeus ja pituuskallistus).
+  function placeFree(c, x, y, hx, hy, z, pitch, ctx) {
     const lat = latOf(y), k = ctx.cosC / Math.cos(lat * D2R), [body, trim] = meshesFor(c);
     const wx = (mercX(lonOf(x)) - ctx.cmx) / ctx.sc, wy = -(mercY(lat) - ctx.cmy) / ctx.sc, wz = (z - ctx.centerElev + LIFT) * k;
     const yaw = Math.atan2(-hx, hy);
-    put(body, c.color, wx, wy, wz, yaw, 0, k);
-    put(trim, null, wx, wy, wz, yaw, 0, k);
+    put(body, c.color, wx, wy, wz, yaw, pitch, k);
+    put(trim, null, wx, wy, wz, yaw, pitch, k);
   }
 
-  // Pysäköidyt autot (enintään PARK_DRAW m päässä) ja pysäköinnin liikkeet; korkeus kytketyn ajoradan
-  // kohdasta.
+  // Pysäköidyn auton korkeus ja pituuskallistus maanpinnan mukaan (absoluuttinen, maaston korostus
+  // mukana): keula ja perä nurkkiensa korkeimman kohdan tasolla, jottei auto painu rinteessä maan sisään,
+  // eikä keskikohta maan alla. [korkeus, kallistus], tai null, jos maastomallia ei vielä ole.
+  function groundUnder(x, y, hx, hy, len, ctx) {
+    const at = (f, r) => {
+      const q = map.queryTerrainElevation([lonOf(x + hx * f * len + hy * r * PARK_HALF), latOf(y + hy * f * len - hx * r * PARK_HALF)]);
+      return q == null ? NaN : q + ctx.centerElev;
+    };
+    const front = Math.max(at(0.5, 1), at(0.5, -1)), back = Math.max(at(-0.5, 1), at(-0.5, -1)), mid = at(0, 0);
+    if (Number.isNaN(front + back + mid)) return null;
+    return [Math.max(mid, (front + back) / 2), Math.atan2(front - back, len)];
+  }
+
+  // Pysäköidyt autot (enintään PARK_DRAW m päässä) ja pysäköinnin liikkeet. Pysäköidyn korkeus on
+  // maanpinta sen kohdalla (groundUnder), joka lasketaan uudelleen, kun alueen maastomalli tarkentuu
+  // (lot.demAt); sitä ennen kytketyn ajoradan korkeus. Liikkeessä korkeus vaihtuu ajoradan ja ruudun
+  // välillä, eikä auto ole maanpinnan alla; umpikujassa kääntyvä on ajoradan korkeudella.
   let drawStamp = 0;
   const pose = [0, 0, 0, 1];
   function drawParked(ctx, cx, cy) {
-    const stamp = ++drawStamp, R2 = PARK_DRAW * PARK_DRAW;
+    const stamp = ++drawStamp, R2 = PARK_DRAW * PARK_DRAW, t0 = performance.now();
+    const ground = (p, lot) => {
+      if ((p.z == null || p.zAt < lot.demAt) && performance.now() - t0 < PARK_HEIGHT_MS) {
+        const g = groundUnder(p.x, p.y, p.hx, p.hy, p.len, ctx);
+        if (g) {
+          [p.z, p.pitch] = g;
+          p.zAt = performance.now();
+        }
+      }
+      return p.z ?? heightOn(p.J, p.js);
+    };
     for (const L of domain) {
       const [x0, y0, x1, y1] = L.box, dx = Math.max(x0 - cx, 0, cx - x1), dy = Math.max(y0 - cy, 0, cy - y1);
       if (!L.lots || dx * dx + dy * dy > (PARK_DRAW + LOT_REACH) ** 2) continue;
@@ -2662,16 +2774,24 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
         lot.stamp = stamp;
         for (const p of lot.cars) {
           if (!p || p === RESERVED || (p.x - cx) ** 2 + (p.y - cy) ** 2 > R2) continue;
-          const z = heightOn(p.J, p.js);
-          if (z != null) placeFree(p, p.x, p.y, p.hx, p.hy, z, ctx);
+          const z = ground(p, lot);
+          if (z != null) placeFree(p, p.x, p.y, p.hx, p.hy, z, p.pitch ?? 0, ctx);
         }
       }
     }
     for (const m of movers) {
       moverPose(m, pose);
       if ((pose[0] - cx) ** 2 + (pose[1] - cy) ** 2 > R2) continue;
-      const z = heightOn(m.J, clamp(m.js, 0, m.J.len));
-      if (z != null) placeFree(m.look, pose[0], pose[1], pose[2], pose[3], z, ctx);
+      let z = heightOn(m.J, clamp(m.js, 0, m.J.len)), pitch = 0;
+      if (m.lot) {
+        const slot = ground(m.look, m.lot), u = smooth(m.t / m.total), w = m.kind === "park" ? u : 1 - u;
+        if (z == null) z = slot;
+        else if (slot != null) z += (slot - z) * w;
+        pitch = (m.look.pitch ?? 0) * w;
+        const q = map.queryTerrainElevation([lonOf(pose[0]), latOf(pose[1])]);
+        if (z != null && q != null) z = Math.max(z, q + ctx.centerElev);
+      }
+      if (z != null) placeFree(m.look, pose[0], pose[1], pose[2], pose[3], z, pitch, ctx);
     }
   }
 
@@ -2723,9 +2843,9 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     }
   }
 
-  // Liikennevalot: opastin pysäytysviivan kohdalla ajoradan oikeassa reunassa ja, jos risteysalueen läpi
-  // vasemmalle kääntyvillä on oma vaihe, nuoliopastin vasemmassa reunassa. Palava lamppu ja sen hehku
-  // valon tilan mukaan (keltainen YELLOW s vihreän jälkeen).
+  // Liikennevalot: opastin pysäytysviivan kohdalla ajoradan oikean reunan ulkopuolella ja, jos risteysalueen
+  // läpi vasemmalle kääntyvillä on oma vaihe, nuoliopastin vasemmalla korokkeella tai oikean opastimen
+  // takana. Palava lamppu ja sen hehku valon tilan mukaan (keltainen YELLOW s vihreän jälkeen).
   function drawSignals(ctx) {
     for (const mesh of Object.values(signals)) mesh.count = 0;
     const c0 = map.getCenter(), cx = (c0.lng - ORIGIN_LON) * M_LON, cy = (c0.lat - ORIGIN_LAT) * M_LAT, t = SIM_EPOCH + simTime;
@@ -2738,8 +2858,10 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
         if (z == null) continue;
         const [tx, ty] = tangentAt(L, sig.s), yaw = Math.atan2(tx, -ty), fx = -Math.sin(yaw), fy = Math.cos(yaw);
         const lefts = sig.lefts.size > 0 && G.win.l[sig.axis][sig.side] != null;
+        const right = sig.right ?? laneLat(L, 0) + L.w / 2 + SIGNAL_SIDE;
         for (let h = 0; h < (lefts ? 2 : 1); h++) {
-          posOn(L, sig.s, h ? laneLat(L, L.lanes - 1) - L.w / 2 - SIGNAL_SIDE : laneLat(L, 0) + L.w / 2 + SIGNAL_SIDE, tmp);
+          const island = h && sig.left != null; // nuoliopastin korokkeella, muuten oikean tolpan takana
+          posOn(L, h && !island ? sig.s - SIGNAL_PAIR : sig.s, island ? sig.left : right, tmp);
           if ((tmp[0] - cx) ** 2 + (tmp[1] - cy) ** 2 > RADIUS * RADIUS) continue;
           const lat = latOf(tmp[1]), k = ctx.cosC / Math.cos(lat * D2R), ks = k * SIGNAL_SCALE;
           const wx = (mercX(lonOf(tmp[0])) - ctx.cmx) / ctx.sc, wy = -(mercY(lat) - ctx.cmy) / ctx.sc, wz = (z - ctx.centerElev + LIFT) * k;

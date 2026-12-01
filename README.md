@@ -633,10 +633,19 @@ liikennettä on nyt tavalliseen verrattuna.
   aiemmin ne jatkuivat vasemmalle kääntyvien kaistalle ja sen viereen, jolloin suoraan ajavat
   mahtuivat vain yhdelle kaistalle). OSM:ssä
   kiihdytyskaista on yleensä mukana kaistamäärässä (2 + 1 → 3), joten liittyvä kaista päättyy
-  myöhemmin ja autot vaihtavat siltä kaistaa. Liikennevalot (737 pysäytysviivaa) ovat OSM:n
+  myöhemmin ja autot vaihtavat siltä kaistaa. Liikennevalot (693 pysäytysviivaa) ovat OSM:n
   `highway=traffic_signals`-solmuista. Suunnallinen valo (`traffic_signals:direction`) koskee vain
   sen suuntaista ajorataa, ja yleensä pimeät valot (hälytysajoneuvojen, raitiovaunujen, siltojen ja
-  tasoristeysten) jätetään pois. Bussipysäkit (OSM `highway=bus_stop`, 1 830) kytketään
+  tasoristeysten) jätetään pois. Suuntaamaton valosolmu tulosuunnan pysäytysviivalla koskisi myös
+  risteyksestä poistuvia, joten poistumissuunnan valo (sama solmu vastakkaisen ajoradan valona,
+  enintään 25 m valo-ohjatusta risteyksestä) jätetään pois (44 valoa). Pysäytysviiva on 3 m ennen
+  valosolmua. Jos se on suojatien jälkeen (suojatie enintään 10 m viivan takana, risteyksen lähellä
+  16 m), viiva siirretään 3 m ennen suojatien keskilinjaa (26 valoa), ja risteyksen keskellä olevan
+  valosolmun viiva siirretään kohtaan, jossa ajoradan reuna ei vielä levene risteykseen (42 valoa).
+  Opastimen tolppa on 0,6 m ajoradan reunan ulkopuolella: reuna on ensimmäinen kantakartan ajoradan
+  reunaviiva tai maanpeitteen päällystetyn tien raja oikeanpuoleisimman kaistan reunasta ulospäin
+  (683 valolla; muilla reunaa ei löydy 10 m:n päästä). Vasemman puolen nuoliopastin on korokkeella,
+  jos vasemmanpuoleisimman kaistan vieressä on muuta kuin tietä (149 valolla). Bussipysäkit (OSM `highway=bus_stop`, 1 830) kytketään
   ajoradalle, jonka oikealla puolella pysäkki on enintään 25 m:n päässä oikeanpuoleisimman kaistan
   reunasta, joten kaksisuuntaisen kadun pysäkki kuuluu vain sen suunnan ajoradalle. Pysäköintialueet
   (OSM `amenity=parking`, ei pysäköintilaitoksia eikä ajoneuvoilta kiellettyjä; 7 952, joista 3 823
@@ -799,11 +808,17 @@ liikennettä on nyt tavalliseen verrattuna.
   3D-tasolla. Tunnelissa autot eivät näy. OSM:n rampit alkavat pääväylän keskilinjalta, joten auton
   sivusuuntainen paikka tasoitetaan ajoradan vaihtuessa. Liikennevalot näkyvät autojen kanssa:
   opastin (tolppa ja kolmen lampun kotelo keltareunaisella taustalevyllä, puolitoistakertaisena)
-  on pysäytysviivan kohdalla ajoradan oikeassa reunassa ja palava lamppu valon tilan mukaan
+  on pysäytysviivan kohdalla ajoradan reunan ulkopuolella (jalkakäytävällä, nurmella tai
+  korokkeella; reunan puuttuessa 0,8 m kaistan reunasta) ja palava lamppu valon tilan mukaan
   punainen, keltainen tai vihreä. Jos risteysalueen läpi vasemmalle kääntyvillä on oma vaihe,
-  vasemmassa reunassa on nuoliopastin. Palavan lampun hehku (12 kuvapistettä) näyttää valon tilan
-  kauempaakin.
-- **Korkeus:** ajoradan korkeusprofiili lasketaan 10 metrin välein vaihtoehdoista: maastomalli,
+  nuoliopastin on vasemmalla korokkeella tai, jos koroketta ei ole, 1,2 m oikean opastimen takana.
+  Palavan lampun hehku (12 kuvapistettä) näyttää valon tilan kauempaakin. Ajoradalla seisovia
+  tolppia (päällysteellä yli 1,5 m kantakartan reunaviivasta) oli aiemmin 174 pääopastinta 714:stä
+  ja 30 nuoliopastinta 245:stä (osa risteyksen keskellä ja 20 mallin kaistalla); nyt niitä on 8
+  pääopastinta 671:stä (laajoja päällystettyjä alueita, joilla aineistossa ei ole ajoradan reunaa)
+  eikä yhtään nuoliopastinta.
+- **Korkeus:** ajoradan korkeusprofiili lasketaan 10 metrin välein kaistojen keskikohdasta
+  (kaksisuuntaisella tiellä menosuunnan puolelta) vaihtoehdoista: maastomalli,
   nostetun kannen alla alkuperäinen maanpinta, ajoradan suuntaiset 3D-siltojen kannet ja OSM:n
   sillalla kantakartan kansi (`bridges.js`). Jos ajorata ei ole silta mutta maastomalli on vieressä
   olevan sillan kannen tasolla, maastomalliin on leivottu risteävän sillan kansi, ja kohta jätetään
@@ -812,12 +827,27 @@ liikennettä on nyt tavalliseen verrattuna.
   3 m, joten esimerkiksi Leppävaarassa Turunväylän leveän eritasoliittymän alla maastomallin
   kansikorkeus ei nosta Kehä I:tä mäelle. Sovituksessa on mukana 300 m edeltäjää ja seuraajaa, jotta
   lyhyen ajoradan korkeus päätetään ympäristön mukaan, ja lopuksi tien pystykaarevuus rajataan.
-  Lähellä olevien ajoratojen profiilit lasketaan uudelleen 8 s:n välein, koska 3D-siltojen ruudut ja
-  tarkempi maastomalli latautuvat vähitellen (zoomaustasolla 16 osa rannan teistä on karkeassa
-  mallissa vedenpinnan tasolla). Auton korkeus seuraa profiilia jousena, jonka pystykiihtyvyys on
-  rajattu (1,5 m/s² korostettuna) ja jossa tien nousunopeus on mukana, joten mäessä auto pysyy
-  tiessä, mutta profiilin muutos tai ajoratojen liitos ei näy hyppynä (yli 10 m:n korjaus tehdään
-  heti).
+  Kumpare, jota kaarevuusraja ei seuraa, jättäisi tien maastomallin alle: enintään 1,5 m
+  (korostettuna) alittavat kohdat nostetaan maastomallin tasolle, ja nosto vähenee viereisissä
+  kohdissa jyrkästi (suurempi alitus on rakenne, esim. aineistosta puuttuva risteävä silta, jota tie ei
+  nouse). Monikaistaisella ajoradalla kaistaa nostetaan enintään 0,8 m, jos maastomalli on kaistan
+  kohdalla keskikohtaa korkeammalla (esim. Kehä I:n keskikaiteen tai luiskan reuna, jonka
+  korkeusmallin 2,4 m:n ruutu levittää vasemmalle kaistalle noin 0,5 m:n kohoumana). Ladatun
+  maastoruudun alueella profiilit ja pysäköityjen autojen korkeudet lasketaan heti uudelleen
+  (tarkempi maastomalli latautuu vähitellen, ja zoomaustasolla 16 osa rannan teistä on karkeassa
+  mallissa vedenpinnan tasolla), ja lähellä olevien ajoratojen profiilit lisäksi 8 s:n välein, koska
+  3D-siltojen ruudut latautuvat vähitellen. Auton korkeus seuraa profiilia jousena, jonka
+  pystykiihtyvyys on rajattu (1,5 m/s² korostettuna) ja jossa tien nousunopeus on mukana, joten
+  mäessä auto pysyy tiessä, mutta laskeva profiilin muutos tai ajoratojen liitos ei näy hyppynä (yli
+  10 m:n korjaus tehdään heti); tien alle auto jää enintään 0,1 m, eli tien noustessa se nousee heti
+  mukana. Pysäköidyn auton korkeus on maanpinta sen kohdalla: keula ja perä nurkkiensa korkeimman
+  kohdan tasolla (auto kallistuu rinteen mukaan), eikä keskikohta ole maan alla; aiemmin korkeus
+  otettiin kytketyn ajoradan profiilista, ja tietä ylempänä olevalla pysäköintialueella autosta näkyi
+  vain katto. Pysäköinnin liikkeessä korkeus vaihtuu ajoradan ja ruudun välillä, eikä auto ole
+  maanpinnan alla. Todellisella korkeusmallilla (Tapiola, Otaniemi, Matinkylä ja Leppävaara;
+  siltojen kohdat pois lukien) yli 0,2 m maan alla oli aiemmin 4–16 liikkuvaa ja 170–294 pysäköityä
+  autoa näkymää kohden (pysäköidyistä 34–161 yli metrin) ja yli 0,5 m maan yläpuolella 66–90
+  pysäköityä; nyt maan alla ei ole yhtään, ja yli 0,5 m leijuvia pysäköityjä on enintään 4.
 
 ## Lentokoneet
 
