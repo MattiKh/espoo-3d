@@ -114,7 +114,16 @@ const STUCK_LIMIT = 240;
 const FREE_STREET = 0.95; // kadun keskinopeus rajoitukseen nähden
 const A_LAT = 2.2; // m/s²: kaarteen sivukiihtyvyys, josta rampin nopeus
 const FREE = 1.03; // vapaan liikenteen keskinopeus nopeusrajoitukseen nähden
-const SHIFT_DECAY = 18; // m: ajoradan vaihtuessa sivusiirto (OSM:n keskilinjat) tasoittuu tällä matkalla
+// Liittymässä ajoradalta toiselle ajetaan piirrossa kaarta (turnOf), joka alkaa ennen solmua ja päättyy sen
+// jälkeen: kaaren säde on suorakulmaisessa käännöksessä TURN_R (pääväylät ja rampit, kadut) ja loivassa
+// suurempi (kääntökulmaan kääntäen verrannollinen; loiva mutka solmussa ei ole risteyksen käännös), ja
+// matkaa lisää kaistojen sivusiirto (OSM:n rampit alkavat pääväylän keskilinjalta: kolminkertainen matka
+// siirtymään nähden), enintään TURN_MAX m ja 45 % ajoradan pituudesta. Yli TURN_MIN rad kääntyvä hidastaa
+// kaaren huippuun asti sivukiihtyvyyden TURN_ACC mukaiseen nopeuteen. Kaari taulukoidaan TURN_PTS osaan. Lyhyiden (alle TURN_SHORT m) ajoratojen, kuten
+// erillisten ajoratojen risteyksen välikaistojen, yli kaari jatkuu edelliseltä pitkältä ajoradalta
+// seuraavalle, jos se poikkeaa kaistojen kautta kulkevasta ajolinjasta enintään TURN_DEV m (esim.
+// liikenneympyrässä kaari oikaisisi keskustan yli, joten siellä käännökset tehdään solmuittain).
+const TURN_R = [30, 30, 9, 9, 9], TURN_MAX = 15, TURN_MIN = 0.25, TURN_PTS = 12, TURN_SHORT = 15, TURN_DEV = 2.5, TURN_ACC = 3;
 const MAX_CARS = 4000;
 // Bussit nopeusmittareina. Bussin vapaa nopeus on rajoitus, enintään BUS_VMAX, ja kaarteissa
 // BUS_A_LAT:n mukainen; tätä vähintään BUS_FREE-osuudella ajava bussi on vapaassa liikenteessä.
@@ -220,7 +229,7 @@ function loadNetwork(d) {
       i, kind, lanes, o0: o0 / 10, w: w / 10, limit, vmax: limit / 3.6, bridge: !!(flags & 1), tunnel: !!(flags & 2),
       roundabout: !!(flags & 4), kavl: null, heavy: null, junction: null, creditLocal: Math.random(),
       name: name >= 0 ? d.nimet[name] : null, a, b, x, y, s, nx, ny, n, len, box: [x0, y0, x1, y1],
-      next: [], prev: [], nextMap: new Map(), signals: [], zip: null, area: false, areaOf: null, lots: null, pair: null,
+      next: [], prev: [], nextMap: new Map(), turns: null, signals: [], zip: null, area: false, areaOf: null, lots: null, pair: null,
       cars: Array.from({ length: lanes }, () => []), target: null, lift: null, heightAt: 0, retryAt: 0,
       flow: 0, typical: 0, ratio: 1, speed: (limit / 3.6) * FREE, near: [], dirTo: null,
       inflow: 0, feedLanes: null, credit: Math.random(), lamV: null, lamW: 0,
@@ -821,6 +830,160 @@ function heightOn(L, s, lat = null) {
   return z;
 }
 
+// Liittymän käännöksen kaari ajoradan A kaistalta i ajoradan B kaistalle k (välissä lyhyiden ajoratojen
+// ketju M: [{ L, i, j }, ...] tai ei mitään; välimuistissa), tai null, jos kaista jatkuu suoraan samaan
+// kohtaan tai kaari poikkeaisi ketjun ajolinjasta: { d0, d1, D, pts, v }. Kaari alkaa d0 m ennen A:n
+// loppua ja päättyy d1 m B:n alun jälkeen; se on kuutiollinen Bézier-käyrä kaistojen keskeltä niiden
+// suuntiin, kahvat ympyränkaaren mukaan. Simuloinnin matka (D = d0 + ketjun pituus + d1) jaetaan
+// kaarelle suhteessa: pts on TURN_PTS + 1 pistettä tasavälein kaaren pituuden mukaan. v: nopeus, jolla
+// käännöksen ajaa (Infinity, jos kääntymiskulma on alle TURN_MIN). U-käännöksen (yli 2,6 rad) kaari alkaa
+// ja päättyy 4 m:n päässä solmusta tai ketjusta (esim. erillisten ajoratojen risteyksen välikaista).
+function turnOf(A, i, B, k, M = null) {
+  if (!B || i < 0 || k < 0) return null;
+  const key = M ? `${M.map((e) => `${e.L.i}.${e.j}.${e.i}`).join(",")}:${B.i}:${i}:${k}` : B.i * 256 + i * 16 + k;
+  let T = A.turns?.get(key);
+  if (T !== undefined) return T;
+  T = null;
+  const [ax, ay] = tangentAt(A, A.len), [bx, by] = tangentAt(B, 0), angle = Math.acos(clamp(ax * bx + ay * by, -1, 1));
+  const e = posOn(A, A.len, laneLat(A, i), [0, 0]), b = posOn(B, 0, laneLat(B, k), [0, 0]), gap = M ? 0 : Math.hypot(e[0] - b[0], e[1] - b[1]);
+  if (M || angle > 0.02 || gap > 0.05) {
+    const r = (TURN_R[Math.min(A.kind, B.kind)] * Math.PI) / 2 / Math.max(angle, 0.05);
+    const d = angle > 2.6 ? 4 : Math.max(Math.min(r * Math.tan(angle / 2), TURN_MAX), Math.min(3 * gap, TURN_MAX), 1);
+    const d0 = Math.min(d, 0.45 * A.len), d1 = Math.min(d, 0.45 * B.len);
+    const p0 = posOn(A, A.len - d0, laneLat(A, i), [0, 0]), p1 = posOn(B, d1, laneLat(B, k), [0, 0]);
+    const ta = tangentAt(A, A.len - d0), tb = tangentAt(B, d1), chord = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const h = chord * (angle > 0.02 ? ((2 / 3) * Math.tan(angle / 4)) / Math.sin(angle / 2) : 1 / 3);
+    const ctrl = [p0[0], p0[1], p0[0] + ta[0] * h, p0[1] + ta[1] * h, p1[0] - tb[0] * h, p1[1] - tb[1] * h, p1[0], p1[1]];
+    const S = 32, xy = new Float64Array(2 * (S + 1)), cum = new Float64Array(S + 1), o = [0, 0, 0, 0];
+    for (let q = 0; q <= S; q++) {
+      bezier(ctrl, q / S, o);
+      xy[2 * q] = o[0];
+      xy[2 * q + 1] = o[1];
+      if (q) cum[q] = cum[q - 1] + Math.hypot(o[0] - xy[2 * q - 2], o[1] - xy[2 * q - 1]);
+    }
+    const pts = new Float64Array(2 * (TURN_PTS + 1));
+    for (let n = 0, q = 0; n <= TURN_PTS; n++) {
+      const want = (n / TURN_PTS) * cum[S];
+      while (q < S - 1 && cum[q + 1] < want) q++;
+      const u = clamp((want - cum[q]) / (cum[q + 1] - cum[q] || 1), 0, 1);
+      pts[2 * n] = xy[2 * q] + (xy[2 * q + 2] - xy[2 * q]) * u;
+      pts[2 * n + 1] = xy[2 * q + 1] + (xy[2 * q + 3] - xy[2 * q + 1]) * u;
+    }
+    const mid = M ? M.reduce((a, e) => a + e.L.len, 0) : 0;
+    T = { d0, d1, D: d0 + mid + d1, pts, v: angle > TURN_MIN ? Math.sqrt(TURN_ACC * Math.max(3, cum[S] / angle)) : Infinity };
+    // Ketjun ajolinja (kaistojen keskeltä) ei saa poiketa kaaresta enempää kuin TURN_DEV.
+    if (M) {
+      const line = [];
+      for (let x = A.len - d0; x <= A.len; x += 2) line.push(posOn(A, x, laneLat(A, i), [0, 0]));
+      for (const e of M) for (let x = 0; x <= e.L.len; x += 2) line.push(posOn(e.L, x, laneLat(e.L, e.j), [0, 0]));
+      for (let x = 0; x <= d1; x += 2) line.push(posOn(B, x, laneLat(B, k), [0, 0]));
+      for (const [px, py] of line) {
+        let best = Infinity;
+        for (let q = 0; q <= S; q++) best = Math.min(best, (xy[2 * q] - px) ** 2 + (xy[2 * q + 1] - py) ** 2);
+        if (best > TURN_DEV * TURN_DEV) { T = null; break; }
+      }
+    }
+  }
+  (A.turns ??= new Map()).set(key, T);
+  return T;
+}
+
+// Auton reitti käännöksiä varten: edelliset ajoradat (c.trail), nykyinen ja seuraavat, kunnes reitillä on
+// pitkä ajorata (enintään kymmenen), kukin { L, i: kaista sen lopussa, j: kaista, jolle auto sille tuli };
+// cur: nykyisen indeksi. Tallessa autolla, kunnes ajorata, kaista tai reitti muuttuu.
+function pathOf(c) {
+  const p = c.path, r0 = c.route[0] ?? null, r1 = c.route[1] ?? null;
+  if (p && p.link === c.link && p.lane === c.lane && p.r0 === r0 && p.r1 === r1 && p.t0 === c.trail[0] && p.n === c.route.length) return p;
+  const list = [];
+  for (let t = c.trail.length - 1; t >= 0; t--) list.push({ L: c.trail[t].link, i: c.trail[t].lane, j: c.trail[t + 1]?.next ?? c.trail[t].lane });
+  const cur = list.length;
+  list.push({ L: c.link, i: c.lane, j: c.trail[0]?.next ?? c.lane });
+  let j = entryLane(c);
+  for (let r = 0; r < Math.min(10, c.route.length) && j >= 0; r++) {
+    const N = c.route[r];
+    list.push({ L: N, i: j, j });
+    if (r && N.len >= TURN_SHORT) break;
+    j = c.route[r + 1] ? laneInto(N, j, c.route, r + 1) : -1;
+  }
+  for (let q = 0; q < list.length; q++) turnsOn(list, q);
+  return (c.path = { link: c.link, lane: c.lane, r0, r1, t0: c.trail[0], n: c.route.length, list, cur });
+}
+
+const isShort = (e) => e.L.len < TURN_SHORT;
+
+// Käännös reitin kohdan q (pathOf) pitkältä ajoradalta: seuraavalle tai lyhyiden ajoratojen ketjun yli
+// sitä seuraavalle pitkälle (dir 1), tai edelliseltä tai ketjun yli sitä edelliseltä tälle (dir -1).
+function turnFrom(list, q, dir) {
+  const X = list[q];
+  let b = q + dir;
+  while (list[b] && isShort(list[b])) b += dir;
+  const E = list[q + dir];
+  if (!E) return null;
+  if (b !== q + dir && list[b]) {
+    const M = dir > 0 ? list.slice(q + 1, b) : list.slice(b + 1, q), T = dir > 0 ? turnOf(X.L, X.i, list[b].L, list[b].j, M) : turnOf(list[b].L, list[b].i, X.L, X.j, M);
+    if (T) return T;
+  }
+  return dir > 0 ? turnOf(X.L, X.i, E.L, E.j) : turnOf(E.L, E.i, X.L, X.j);
+}
+
+// Reitin kohdan q ajoradan käännökset valmiiksi (pathOf): mid = [kaari, ketjun pituus ennen tätä], jos
+// ajorata on lyhyiden ajoratojen ketjussa, jonka yli kaari kulkee; muuten out (lopun käännös seuraavalle
+// tai ketjun yli) ja in (alun käännös edelliseltä tai ketjun yli).
+function turnsOn(list, q) {
+  const X = list[q];
+  X.mid = X.out = X.in = null;
+  if (isShort(X)) {
+    let a = q - 1, b = q + 1, before = 0;
+    while (list[a] && isShort(list[a])) before += list[a--].L.len;
+    while (list[b] && isShort(list[b])) b++;
+    const T = list[a] && list[b] ? turnOf(list[a].L, list[a].i, list[b].L, list[b].j, list.slice(a + 1, b)) : null;
+    if (T) {
+      X.mid = [T, before];
+      return;
+    }
+    X.out = list[q + 1] ? turnOf(X.L, X.i, list[q + 1].L, list[q + 1].j) : null;
+    X.in = list[q - 1] ? turnOf(list[q - 1].L, list[q - 1].i, X.L, X.j) : null;
+    return;
+  }
+  X.out = turnFrom(list, q, 1);
+  X.in = turnFrom(list, q, -1);
+}
+
+// Käännöksen kaari, jolla reitin kohdan q ajoradan kohta s on: [kaari, matka kaaren alusta, kaista,
+// jonka suhteen sivusiirto lasketaan] (TURN_AT, uudelleenkäytettävä), tai null.
+const TURN_AT = [null, 0, 0];
+function turnAt(list, q, s) {
+  const X = list[q];
+  if (X.mid) {
+    TURN_AT[0] = X.mid[0]; TURN_AT[1] = X.mid[0].d0 + X.mid[1] + s; TURN_AT[2] = X.i;
+    return TURN_AT;
+  }
+  if (X.out && s > X.L.len - X.out.d0) {
+    TURN_AT[0] = X.out; TURN_AT[1] = s - (X.L.len - X.out.d0); TURN_AT[2] = X.i;
+    return TURN_AT;
+  }
+  if (X.in && s < X.in.d1) {
+    TURN_AT[0] = X.in; TURN_AT[1] = X.in.D - X.in.d1 + s; TURN_AT[2] = X.j;
+    return TURN_AT;
+  }
+  return null;
+}
+
+// Kohta käännöksen kaarella matkan x päässä kaaren alusta (simuloinnin matka; lopun yli jatketaan suoraan)
+// ja sivusiirrolla r oikealle (normaali osuuksien keskikohtien välillä tasoitettuna).
+function turnPoint(T, x, r, out) {
+  const p = T.pts, f = (Math.max(0, x) / T.D) * TURN_PTS, k = Math.min(TURN_PTS - 1, Math.floor(f)), u = f - k;
+  const g = clamp(f - 0.5, 0, TURN_PTS - 1), a = Math.min(TURN_PTS - 2, Math.floor(g)), w = clamp(g - a, 0, 1);
+  const n = (q) => {
+    const dx = p[2 * q + 2] - p[2 * q], dy = p[2 * q + 3] - p[2 * q + 1], l = Math.hypot(dx, dy) || 1;
+    return [dy / l, -dx / l];
+  };
+  const [n0x, n0y] = n(a), [n1x, n1y] = n(a + 1);
+  out[0] = p[2 * k] + (p[2 * k + 2] - p[2 * k]) * u + (n0x + (n1x - n0x) * w) * r;
+  out[1] = p[2 * k + 1] + (p[2 * k + 3] - p[2 * k + 1]) * u + (n0y + (n1y - n0y) * w) * r;
+  return out;
+}
+
 // Korkeusvaihtoehdot ajoradan kaistojen keskikohdassa ([korkeus, haitta]; kaksisuuntaisella tiellä
 // menosuunnan puolella, jottei rinteessä kulkevan tien sivukaltevuus jätä kaistoja maan alle):
 // maastomalli; nostetun sillan kohdalla myös alkuperäinen maanpinta (kannen alla kulkeva tie);
@@ -1323,7 +1486,7 @@ function newGhost(v) {
   return {
     ghost: true, bus: v, id: nextId++, type: -1, len: BUS_LEN, a: 1, b: 2, T: 1.5, s0: 2, fac: 1, vmax: BUS_VMAX,
     link: null, lane: 0, s: 0, v: 0, acc: 0, route: [], routeEnd: true, valid: null, lcFrom: 0, lcT: 1, lcCool: Infinity,
-    shift: 0, wants: -1, seek: 0, yieldTo: null, go: null, held: false, passing: null, trail: [], checkAt: Infinity,
+    wants: -1, seek: 0, yieldTo: null, go: null, held: false, passing: null, trail: [], checkAt: Infinity,
     stopT: 0, still: null, hold: null, holdD: 0, on: null, onS: 0,
   };
 }
@@ -1548,9 +1711,10 @@ function startPark(c) {
   return true;
 }
 
-// Pysäköity auto lähtee ajoradalle L kohtaan s (oikeanpuoleisin kaista).
+// Pysäköity auto lähtee ajoradalle L kohtaan s (oikeanpuoleisin kaista; koko auto ajoradalla).
 function startUnpark(lot, slot, L, s) {
   const car = lot.cars[slot], h = [car.hx, car.hy], S = [car.x, car.y], Q = [car.x - car.hx * PARK_AISLE, car.y - car.hy * PARK_AISLE];
+  s = clamp(s, Math.min(car.len / 2, L.len / 2), Math.max(L.len - car.len / 2 - 0.1, L.len / 2));
   lot.cars[slot] = RESERVED;
   const R = posOn(L, s, laneLat(L, 0), [0, 0]), out = [R[0] - Q[0], R[1] - Q[1]], l = Math.hypot(...out) || 1, dir = [out[0] / l, out[1] / l];
   const p = curve(Q, dir, R, tangentAt(L, s));
@@ -1568,7 +1732,7 @@ function startTurn(c) {
   const A = posOn(L, back, laneLat(L, c.lane), [0, 0]), B = posOn(P, c.len / 2 + 1, laneLat(P, 0), [0, 0]), ta = tangentAt(L, back);
   const tb = tangentAt(P, 0), k = 3 * Math.max(4, Math.hypot(B[0] - A[0], B[1] - A[1]));
   const p = [A[0], A[1], A[0] + ta[0] * k / 3, A[1] + ta[1] * k / 3, B[0] - tb[0] * k / 3, B[1] - tb[1] * k / 3, B[0], B[1]];
-  addMover({ kind: "turn", look: c, J: L, js: L.len, to: [P, 0, c.len + 1], legs: [[4, (u, o) => bezier(p, u, o)]] });
+  addMover({ kind: "turn", look: c, J: L, js: L.len, to: [P, 0, Math.min(c.len + 1, P.len - 0.01)], legs: [[4, (u, o) => bezier(p, u, o)]] });
 }
 
 // Liikkeet etenevät; valmis pysäköinti jää ruutuun, ja lähtijä tai kääntyjä siirtyy kaistalle, kun
@@ -1791,6 +1955,33 @@ function laneRunway(c) {
   return Infinity;
 }
 
+// Kaista, jolle auto siirtyy seuraavalle reitin ajoradalle (crossOver), tai -1: kaistan jatko; liittymän
+// sisäisellä lyhyellä ajoradalla (erillisten ajoratojen risteys) kaistaa ei ehdi vaihtaa, joten auto ajaa
+// suoraan lähimmälle kaistalle, jolta sen reitti jatkuu. Tallessa autolla, kunnes kaista tai reitti muuttuu.
+function entryLane(c) {
+  const L = c.link, N = c.route[0], e = c.entry;
+  if (!N) return -1;
+  if (e && e.L === L && e.N === N && e.lane === c.lane) return e.j;
+  const j = laneInto(L, c.lane, c.route, 0);
+  c.entry = { L, N, lane: c.lane, j };
+  return j;
+}
+
+// Kaista reitin ajoradalle route[r] ajoradan L kaistalta lane (entryLane).
+function laneInto(L, lane, route, r) {
+  const N = route[r];
+  let j = L.nextMap.get(N)[lane];
+  if (j >= 0 && N.len < INNER && route.length > r + 1) {
+    const valid = validChain(r ? route.slice(r) : route);
+    if (!valid[j]) {
+      let best = -1;
+      for (let i = 0; i < N.lanes; i++) if (valid[i] && (best < 0 || Math.abs(i - j) < Math.abs(best - j))) best = i;
+      if (best >= 0) j = best;
+    }
+  }
+  return j;
+}
+
 function vehicleShares(L) {
   // Kadulla Espoon liikennemäärän raskaan liikenteen osuus (puolet kuorma-autoja, puolet rekkoja),
   // asuntokadulla vain vähän pakettiautoja.
@@ -1829,9 +2020,9 @@ function newCar(L, lane, s, v, look = vehicleLook(L)) {
   const c = {
     id: nextId++, type: look.type, model: look.model, len: look.len, a: T.a * rand(0.85, 1.15), b: T.b, T: rand(...T.T), s0: T.s0,
     fac: rand(0.93, 1.09), vmax: T.vmax, color: look.color, box: look.box,
-    link: L, lane, s, v, acc: 0, route: [], routeEnd: false, valid: null, lcFrom: 0, lcT: 1, lcCool: 0, shift: 0, wants: -1, seek: 0, yieldTo: null,
+    link: L, lane, s, v, acc: 0, route: [], routeEnd: false, valid: null, lcFrom: 0, lcT: 1, lcCool: 0, wants: -1, seek: 0, yieldTo: null,
     go: null, held: false, passing: null, park: null, stay: false,
-    trail: [], checkAt: simTime + Math.random() * LC_CHECK, scr: null, scrAt: 0,
+    trail: [], entry: null, path: null, checkAt: simTime + Math.random() * LC_CHECK, scr: null, scrAt: 0,
   };
   extendRoute(c);
   return c;
@@ -2107,6 +2298,10 @@ function desiredSpeed(c) {
     const vn = Math.min(N.speed * c.fac, N.vcurve[Math.min(1, N.n - 1)]);
     if (vn < v0) v0 = Math.min(v0, Math.sqrt(vn * vn + 2 * c.b * (L.len - c.s)));
   }
+  // Liittymän käännös: käännöksen nopeuteen ennen kaaren alkua ja kaarella.
+  const path = pathOf(c), T = path.list[path.cur].out, on = turnAt(path.list, path.cur, c.s);
+  if (T && T.v < v0) v0 = Math.min(v0, Math.sqrt(T.v * T.v + 2 * c.b * Math.max(0, L.len - T.d0 - c.s)));
+  if (on && on[1] < on[0].D / 2) v0 = Math.min(v0, on[0].v);
   return Math.max(v0, 1);
 }
 
@@ -2186,7 +2381,9 @@ function considerLaneChange(c, t) {
   }
   c.wants = -1;
   c.seek = 0;
-  if (simTime < c.lcCool || L.kind > 2 || L.len - c.s < 60) return;
+  // Vapaaehtoisesti ei vaihdeta liittymän käännöksen kaarella (keula tai perä).
+  const path = pathOf(c);
+  if (simTime < c.lcCool || L.kind > 2 || L.len - c.s < 60 || c.s < c.len || turnAt(path.list, path.cur, c.s) || turnAt(path.list, path.cur, c.s - c.len)) return;
   const k = L.cars[c.lane].indexOf(c), [gap, vl] = leaderOf(c, L.cars[c.lane], k, t);
   const v0 = desiredSpeed(c), now = idm(c, v0, gap, vl);
   let choice = -1, score = 0;
@@ -2239,16 +2436,7 @@ function crossOver(c) {
     removeCar(c);
     return;
   }
-  // Liittymän sisäisellä lyhyellä ajoradalla (erillisten ajoratojen risteys) kaistaa ei ehdi vaihtaa:
-  // auto ajaa suoraan lähimmälle kaistalle, jolta sen reitti jatkuu.
-  if (N.len < INNER && c.route.length > 1) {
-    const valid = validChain(c.route);
-    if (!valid[j]) {
-      let best = -1;
-      for (let i = 0; i < N.lanes; i++) if (valid[i] && (best < 0 || Math.abs(i - j) < Math.abs(best - j))) best = i;
-      if (best >= 0) j = best;
-    }
-  }
+  j = entryLane(c);
   // Liittymässä toiselta ajoradalta juuri tullut on edellä: odotetaan, ettei autoja ole päällekkäin.
   const first = N.cars[j][0];
   if (first && first.s - first.len < c.s - L.len + 0.3) {
@@ -2264,21 +2452,19 @@ function crossOver(c) {
     J.waiting[g] = Infinity;
   }
   c.passing = null;
-  const lat = laneLat(L, c.lane) + c.lcFrom * (1 - smooth(c.lcT)) + c.shift;
-  const end = posOn(L, L.len, lat, [0, 0]), start = posOn(N, 0, laneLat(N, j), [0, 0]);
-  c.trail.unshift({ link: L, lat });
-  c.trail.length = Math.min(c.trail.length, 3);
+  // Edelliset ajoradat piirtoa varten (auton perä ja liittymän käännöksen kaari, turnOf). Kesken oleva
+  // kaistanvaihto jatkuu uudella ajoradalla (sivusiirto kaistan keskeltä).
+  c.trail.unshift({ link: L, lane: c.lane, next: j });
+  c.trail.length = Math.min(c.trail.length, 8);
   c.s -= L.len;
   c.link = N;
   c.lane = j;
   c.route.shift();
-  // OSM:n ajoradat ja rampit yhtyvät keskilinjoiltaan: auton sivusuuntainen paikka tasoitetaan.
-  c.shift = (end[0] - start[0]) * N.nx[0] + (end[1] - start[1]) * N.ny[0];
-  c.lcFrom = 0;
-  c.lcT = 1;
   c.wants = -1;
   c.seek = 0;
   extendRoute(c);
+  // Reitti päättyy tähän näkyvällä alueella: pysäköinti tai jatko heti, jotta seuraava käännös tiedetään.
+  if (!c.route.length && !c.park && inView(N.x[N.n - 1], N.y[N.n - 1])) planEnd(c);
   insertSorted(N.cars[j], c);
 }
 
@@ -2325,7 +2511,6 @@ function step(dt) {
         if (c.lcT < 1) c.lcT = Math.min(1, c.lcT + dt / LC_TIME);
         c.stopT = c.v < 0.3 ? (c.stopT ?? 0) + dt : 0;
         if (c.stopT > STUCK_LIMIT) stuck.push(c);
-        if (c.shift) c.shift = Math.abs(c.shift) < 0.02 ? 0 : c.shift * Math.exp(-(c.v * dt) / SHIFT_DECAY);
         if (c.s > L.len) crossing.push(c);
       }
     }
@@ -2670,17 +2855,26 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     return true;
   }
 
-  // Kohta auton keulasta (matkalla front) taaksepäin matkan d päässä: [x, y, korkeus] (edellisillä
-  // ajoradoilla, jos auto on vasta siirtynyt), tai null.
+  // Kohta auton keulasta (matkalla front) taaksepäin matkan d päässä sivusiirrolla lat (nykyisellä
+  // ajoradalla): [x, y] out-taulukkoon ja korkeus (edellisillä ajoradoilla, jos auto on vasta siirtynyt),
+  // tai null. Sivusiirto kaistan keskeltä (kaistanvaihto) on sama kaikilla ajoradoilla, ja liittymän
+  // käännöksessä kohta on kaarella (turnOf).
   function pointBack(c, front, d, lat, out) {
-    let s = front - d, L = c.link, la = lat;
+    // off: sivusiirto ajoradan L kaistan lane keskeltä; edelliselle ajoradalle siirtyessä se lasketaan
+    // kaistasta, jolle auto tuli (next), ja jatkuu sen ajoradan kaistalta, jolta auto lähti.
+    let s = front - d, L = c.link, lane = c.lane, off = lat - laneLat(c.link, c.lane), k = -1;
     for (let i = 0; s < 0 && i < c.trail.length; i++) {
-      L = c.trail[i].link;
-      la = c.trail[i].lat;
+      const tr = c.trail[i];
+      off += laneLat(L, lane) - laneLat(L, tr.next);
+      L = tr.link;
+      lane = tr.lane;
       s += L.len;
+      k = i;
     }
     if (s < 0) s = Math.max(s, -5); // lyhyitä ajoratoja peräkkäin: jatketaan suoraan
-    posOn(L, s, la, out);
+    const la = laneLat(L, lane) + off, path = pathOf(c), t = turnAt(path.list, path.cur - 1 - k, s);
+    if (t) turnPoint(t[0], t[1], la - laneLat(L, t[2]), out);
+    else posOn(L, s, la, out);
     const h = heightOn(L, clamp(s, 0, L.len), la);
     return h == null ? null : h;
   }
@@ -2812,9 +3006,10 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
           if (c.ghost) continue; // bussi piirretään transit.js:ssä
           const ds = c.acc < 0 && c.v + c.acc * ahead < 0 ? (c.v * c.v) / (-2 * c.acc) : c.v * ahead + 0.5 * c.acc * ahead * ahead;
           const s = c.s + Math.max(0, ds), lcT = Math.min(1, c.lcT + ahead / LC_TIME);
-          const lat = laneLat(L, c.lane) + c.lcFrom * (1 - smooth(lcT)) + c.shift * Math.exp(-Math.max(0, ds) / SHIFT_DECAY);
-          // Kaistanvaihdossa perä on vielä vanhemmalla kohdalla: auto kääntyy hieman.
-          const slope = lcT < 1 && c.v > 0.5 ? (-c.lcFrom * 6 * lcT * (1 - lcT)) / LC_TIME / c.v : 0;
+          const lat = laneLat(L, c.lane) + c.lcFrom * (1 - smooth(lcT));
+          // Kaistanvaihdossa perä on vielä vanhemmalla kohdalla: auto kääntyy hieman (enintään noin 9°, jottei
+          // hitaasti ajava auto käänny poikittain).
+          const slope = lcT < 1 ? clamp((-c.lcFrom * 6 * lcT * (1 - lcT)) / LC_TIME / Math.max(c.v, 1), -0.15, 0.15) : 0;
           posOn(L, s, lat, tmp);
           if ((tmp[0] - cx) ** 2 + (tmp[1] - cy) ** 2 > RADIUS * RADIUS) continue;
           const zc = pointBack(c, s, c.len / 2, lat, tmp2);

@@ -805,8 +805,22 @@ liikennettä on nyt tavalliseen verrattuna.
   ja rekat ohjaamon ja perävaunun väreissä; rekan perävaunu kääntyy erikseen; noin 10 %
   henkilöautoista on Tesla Model 3 -malleja: matala viistoperä ilman maskia ja lasikatto Teslan
   tavallisissa väreissä) joukkoliikenteen
-  3D-tasolla. Tunnelissa autot eivät näy. OSM:n rampit alkavat pääväylän keskilinjalta, joten auton
-  sivusuuntainen paikka tasoitetaan ajoradan vaihtuessa. Liikennevalot näkyvät autojen kanssa:
+  3D-tasolla. Tunnelissa autot eivät näy. Liittymässä auto ajaa kaarta, joka alkaa ennen solmua ja
+  päättyy sen jälkeen (kuutiollinen Bézier-käyrä kaistalta kaistalle; suorakulmaisessa käännöksessä
+  säde kaduilla 9 m ja pääväylillä 30 m, loivemmassa suurempi, ja kaistojen sivusiirto lisää matkaa,
+  koska OSM:n rampit alkavat pääväylän keskilinjalta). Lyhyiden (alle 15 m) ajoratojen, kuten
+  erillisten ajoratojen risteyksen välikaistojen, yli kaari jatkuu edelliseltä pitkältä ajoradalta
+  seuraavalle, jos se ei poikkea kaistojen kautta kulkevasta ajolinjasta yli 2,5 m (liikenneympyrässä
+  kaari oikaisisi keskustan yli). Simuloinnin matkat pysyvät ajoradoilla, ja kaari jaetaan niille
+  suhteessa. Yli 14° kääntyvä hidastaa ennen kaarta 3 m/s²:n sivukiihtyvyyden nopeuteen (suorakulmainen
+  käännös kadulla noin 19 km/h) ja kiihdyttää kaaren puolivälistä. Kesken oleva kaistanvaihto jatkuu
+  uudella ajoradalla, ja hitaasti vaihtava auto kääntyy enintään noin 9°. Aiemmin auto ajoi
+  kaistallaan solmuun ja kääntyi auton mitan matkalla, ja sen paikka hyppäsi kaistojen sivusiirron
+  verran: neljällä alueella (Tapiola, Otaniemi, Matinkylä, Sinikallio) paikkahyppyjä (yli 0,3 m kuvien
+  välillä) oli 900–1 760 ja yli 6°:n suunnanmuutoksia kuvien välillä 850–2 050 minuutissa, nyt 9–36 ja
+  7–54. Piirtoon kuluu noin 0,1 ms ja simulointiin enintään 0,1 ms enemmän kuvaa kohden, eikä
+  liittymien läpäisy muuttunut (kuuden alueen LAM-pisteillä +1,4 % ja aamuruuhkassa −0,6 %).
+  Liikennevalot näkyvät autojen kanssa:
   opastin (tolppa ja kolmen lampun kotelo keltareunaisella taustalevyllä, puolitoistakertaisena)
   on pysäytysviivan kohdalla ajoradan reunan ulkopuolella (jalkakäytävällä, nurmella tai
   korokkeella; reunan puuttuessa 0,8 m kaistan reunasta) ja palava lamppu valon tilan mukaan
