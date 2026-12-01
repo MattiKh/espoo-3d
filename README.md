@@ -147,7 +147,7 @@ palvelimen ei tarvitse lähettää `Content-Encoding`-otsaketta.
 | Maanpeiteluokat (pelillinen maasto) | HSY:n maanpeiteaineisto 2024, WMS |
 | Teiden reunaviivat ja kadunnimet (pelillinen maasto) | Espoo WFS `kanta:Liikennevayla`, `kanta:Kevyenliikenteenvayla`, `kanta:Polku`, `kanta:Paikannimi` |
 | Korkeusmalli 2 m | Maanmittauslaitos (CC BY 4.0), tiilet: Mapterhorn |
-| Bussien, raitiovaunujen, lähijunien ja metron sijainnit | HSL:n HFP-rajapinta (MQTT, CC BY 4.0) |
+| Bussien, raitiovaunujen, lähijunien ja metron sijainnit (bussien nopeus myös liikennemallin mittarina) | HSL:n HFP-rajapinta (MQTT, CC BY 4.0) |
 | Kauko- ja tavarajunien sijainnit ja tiedot | Fintraffic / Digitraffic (MQTT ja REST, CC BY 4.0) |
 | Espoon ja Kauniaisen raja (ajoneuvojen rajaus) | Tilastokeskus, kunnat 1:1 000 000 |
 | Kauniaisen raja kartalla | HSY:n seutukartta, kunnat 2021 (WFS) |
@@ -165,7 +165,7 @@ palvelimen ei tarvitse lähettää `Content-Encoding`-otsaketta.
 | Tieliikenteen kelikamerat (sijainnit ja kuvat) | Fintraffic / Digitraffic weathercam (REST, CC BY 4.0) |
 | Autojen määrät ja nopeudet LAM-pisteissä | Fintraffic / Digitraffic TMS (REST ja MQTT, CC BY 4.0) |
 | Pääväylien liikennemallin tavalliset vuorokausiprofiilit (LAM-pisteiden ajoneuvokohtainen raakadata) | Fintraffic / Digitraffic TMS raw history (CC BY 4.0) |
-| Pääväylien kaistat, nopeusrajoitukset ja liikennevalot (liikennemalli) | © OpenStreetMap-tekijät (ODbL), Overpass API |
+| Ajoteiden kaistat, kaistojen ajosuunnat, bussikaistat, bussipysäkit, nopeusrajoitukset ja liikennevalot (liikennemalli) | © OpenStreetMap-tekijät (ODbL), Overpass API |
 | Pyöräilijöiden ja jalankulkijoiden määrät laskureissa | Espoo WFS `GIS:EcoCounter` |
 | Kyytinäkymän pienkartan taustakartta | OpenFreeMap (Positron), © OpenMapTiles, © OpenStreetMap-tekijät (ODbL) |
 | Latausasemien sijainnit, pysäköintialueet, -ruudut ja tiet latauspaikkojen ympärillä | © OpenStreetMap-tekijät (ODbL), Overpass API |
@@ -560,9 +560,11 @@ keskipisteen ympärillä 1 km:n säteellä, kuten metsissä on 3D-puita (`public
 paneelista Liikenne nyt → Autoliikenne tai osoitteella `?autot=0`). Pääväylien määrät ja nopeudet
 perustuvat Fintrafficin LAM-pisteiden mittauksiin ja katujen määrät Espoon liikennemääriin, joita
 lähimpien LAM-pisteiden poikkeama tavallisesta ohjaa; yksittäiset autot eivät ole todellisia.
-Autoa klikkaamalla näkee ajoradan mallinnetun määrän, tavallisen määrän samaan aikaan, keskinopeuden
-ja lähimmän mittauksen; paneelissa näkyy autojen määrä ja kuinka paljon liikennettä on nyt
-tavalliseen verrattuna.
+Lisäksi HSL:n bussit mittaavat nopeutta: bussin reaaliaikainen nopeus pysäkkien, valojen ja liittymien
+ulkopuolella ohjaa ajoradan ja sen jatkeiden nopeutta (ks. Bussit nopeusmittareina).
+Autoa klikkaamalla näkee ajoradan mallinnetun määrän, tavallisen määrän samaan aikaan, keskinopeuden,
+lähimmän mittauksen ja bussien mukaisen nopeuden; paneelissa näkyy autojen määrä ja kuinka paljon
+liikennettä on nyt tavalliseen verrattuna.
 
 - **Tieverkko** (`python3 scripts/build_data.py liikennemalli` → `public/data/liikennemalli.json`,
   2,7 Mt, pakattuna noin 0,8 Mt): OpenStreetMapin ajotiet Espoossa suunnattuina ajoratoina (23 715):
@@ -571,14 +573,25 @@ tavalliseen verrattuna.
   `unclassified`, 5 720) ja asuntokadut (`residential`, `living_street`, 12 242) kaistamäärineen
   (kaduilla oletuksena yksi kumpaankin suuntaan), kaistan leveyksineen, nopeusrajoituksineen
   (oletus luokan mukaan, esim. asuntokatu 30 km/h), siltoineen ja liikenneympyröineen (613).
-  Huoltotiet ja ajoneuvoilta kielletyt eivät ole mukana. Väylät katkaistaan solmuihin, joissa ne yhtyvät muihin
+  Huoltotiet ja ajoneuvoilta kielletyt eivät ole mukana. Bussikaista (`bus:lanes`, `psv:lanes`,
+  `lanes:bus`, `lanes:psv`, `busway=lane`; kaistakohtainen tieto ratkaisee) ei ole muun liikenteen
+  kaista: OSM:n kaistamäärästä vähennetään ajoradan oikean reunan bussikaistat, ja 82 bussikaistallista
+  ajorataa merkitään. Väylät katkaistaan solmuihin, joissa ne yhtyvät muihin
   ajoteihin. Liittymissä kaistat kytketään säännöillä: pääväylän kaistat jatkuvat vasemmasta
   reunasta kohdistettuina, joten oikealle lisätty kiihdytys- tai hidastuskaista alkaa ja päättyy
   oikealla; oikealle erkaneva ramppi saa tulijan oikeanpuoleisimmat kaistat ja oikealta liittyvä
-  ramppi lähtijän oikeanpuoleisimmat (tien puoli katsotaan 25 metrin päästä solmusta). OSM:ssä
+  ramppi lähtijän oikeanpuoleisimmat (tien puoli katsotaan 25 metrin päästä solmusta). Pääsuunta
+  säilyttää kaistansa, vaikka vasemmalle erkanevalla tai liittyvällä olisi yhtä monta kaistaa kuin
+  tulijalla (erillisten ajoratojen risteyksen välikaista), ja jatko, jolle ei jäisi kaistaa (esim.
+  yksikaistainen katu, jolta lähtee monta suuntaa samalle puolelle), jakaa reunakaistan, joten
+  jokaiselta ajoradalta pääsee eteenpäin. Kaistojen ajosuunnat (`turn:lanes`, noin neljäsosalla
+  pääväylistä ja pääkaduista) rajaavat kytkentää: esimerkiksi Otaniemessä Kehä I:n kaksi vasenta
+  kaistaa kääntyvät ja kaksi oikeaa jatkavat suoraan. OSM:ssä
   kiihdytyskaista on yleensä mukana kaistamäärässä (2 + 1 → 3), joten liittyvä kaista päättyy
   myöhemmin ja autot vaihtavat siltä kaistaa. Liikennevalot (795 pysäytysviivaa) ovat OSM:n
-  `highway=traffic_signals`-solmuista. Espoon liikennemäärä (arkivuorokausiliikenne viimeisimmältä
+  `highway=traffic_signals`-solmuista. Bussipysäkit (OSM `highway=bus_stop`, 1 830) kytketään
+  ajoradalle, jonka oikealla puolella pysäkki on enintään 25 m:n päässä oikeanpuoleisimman kaistan
+  reunasta, joten kaksisuuntaisen kadun pysäkki kuuluu vain sen suunnan ajoradalle. Espoon liikennemäärä (arkivuorokausiliikenne viimeisimmältä
   laskentavuodelta, WFS `GIS:Autoliikennemaarat`) kytketään 9 177 ajoradalle: lähin samansuuntainen
   osuus enintään 20 m:n päässä kolmen kohdan enemmistöllä; jos osuudelle kytkeytyy ajoratoja
   molempiin suuntiin, kumpikin saa puolet.
@@ -610,8 +623,9 @@ tavalliseen verrattuna.
   mittaus painaa rajaa enemmän. Katuverkkoon liittyvissä solmuissa (rampin pää, tasoliittymä) osa
   autoista poistuu ja osa tulee kaduilta liittymään tulevien ja siitä lähtevien määrien erotuksen
   mukaan.
-  Ajoradan keskinopeus on vapaan liikenteen nopeus (rajoitus + 3 %) kerrottuna lähimpien pisteiden
-  mitatulla nopeudella suhteessa pisteen vapaan liikenteen nopeuteen.
+  Ajoradan keskinopeus on vapaan liikenteen nopeus (rajoitus + 3 %) kerrottuna sujuvuudella:
+  lähimpien pisteiden mitattu nopeus suhteessa pisteen vapaan liikenteen nopeuteen painotettuna
+  bussien havaintojen kanssa (ks. Bussit nopeusmittareina).
 - **Kadut:** kadun ennakko on Espoon liikennemäärä (tai luokan tyypillinen: pää- ja kokoojakatu 4 000,
   muu katu 1 200, asuntokatu 250 ajon./vrk suuntaan) kerrottuna pisteiden keskimääräisellä osuudella
   arkivuorokauden liikenteestä tähän aikaan (viikonlopun pienempi liikenne mukana), ja lähimpien
@@ -620,14 +634,35 @@ tavalliseen verrattuna.
   lähtee (pihat, pysäköinti), ja asuntokaduilla ja muilla kaduilla pihasta tuleva auto ilmestyy
   ajoradan varrelle. Kadun kapasiteetti on risteysten vuoksi pienempi (pääkatu 900, muu katu 700,
   asuntokatu 500 ajon./h kaistaa kohden), ja kadun nopeus on 95 % rajoituksesta. Raskaan liikenteen
-  osuus tulee Espoon liikennemäärästä.
+  osuus tulee Espoon liikennemäärästä. Kadun sujuvuuden kertovat bussit (ks. Bussit nopeusmittareina).
+- **Bussit nopeusmittareina:** HSL:n HFP-syötteen (`transit.js`) bussit kertovat nopeutensa sekunnin
+  välein. Sekunnin välein simuloitavan alueen bussien uudet sijainnit kohdistetaan ajoradalle (suunta
+  enintään 25° bussin suunnasta ja sijainti ajoradan kaistoilla; `transit.js` on siirtänyt bussin
+  menosuunnan oikealle kaistalle), ja bussin nopeutta verrataan sen vapaaseen nopeuteen (rajoitus,
+  enintään 85 km/h, kaarteissa sivukiihtyvyys enintään 1,5 m/s²; vähintään 85 % siitä on vapaata
+  liikennettä). Näyte ei kelpaa, jos bussi on pysäkillä tai ovet ovat auki (HFP), se kiihdyttää tai
+  jarruttaa yli 0,5 m/s², se on seissyt yli 45 s (tauko päätepysäkillä), ajoradalla on bussikaista
+  (bussi ohittaa jonon) tai kohta on pysäkin jarrutus- tai kiihdytysmatkalla (rajoituksesta, esim.
+  50 km/h:n kadulla noin 110 m ennen ja 140 m jälkeen), liikennevalojen kohdalla (80 m ennen, 60 m
+  jälkeen), kadun liittymässä (25 m) tai liikenneympyrässä. Kelvollinen näyte ohjaa ajoradan ja sen
+  suorimpien jatkeiden sujuvuutta kumpaankin suuntaan (pääväylällä 500 m, kadulla 120–200 m,
+  painottuen etäisyyden mukaan), ja havaintojen paino vähenee e-kertaisesti viidessä minuutissa.
+  Ajoradan sujuvuus on painotettu keskiarvo: kadulla oletus on vapaa liikenne (paino 0,3), pääväylällä
+  lähimpien LAM-pisteiden mittaus (paino enintään 2 aseman omalla ajoradalla), ja bussien paino on
+  w / (w + 6), kun w on havaintojen määrä noin sekunteina (enintään 20). Hitaasti jonossa ajava bussi
+  hidastaa siten ajoradan autot jonon nopeuteen, ja vapaasti ajava bussi kumoaa kaukaisen pisteen
+  ruuhkan. Käsittely vie noin 0,1–0,4 ms sekunnissa.
 - **Risteykset:** tasoristeyksessä tulijat jaetaan suuntaryhmiin: valoissa pääsuunnittain
-  (pohjois–etelä ja itä–länsi; 90 s:n vaihe, vihreä jaetaan suuntien kapasiteetin mukaan 30–70 % ja
-  sen jälkeen hetki kaikille punainen), muualla etuajo-oikeutetut (liikenneympyrän kehä, muuten paras
+  (pohjois–etelä ja itä–länsi), muualla etuajo-oikeutetut (liikenneympyrän kehä, muuten paras
   tieluokka) samaan ryhmään ja muut väistämään; samanarvoisessa risteyksessä ryhmät ovat
-  pääsuunnat. Risteykseen ajava varaa sen omalle ryhmälleen ajoajaksi, väistävä odottaa, kunnes
-  etuajo-oikeutetun tulijan saapumiseen on vähintään 3,5 s, ja yli 12 s (väistävä 25 s) odottanut ryhmä
-  pääsee seuraavaksi. Risteykseen ei ajeta, jos sen jälkeen ei ole tilaa (lyhyet risteyksen sisäiset
+  pääsuunnat. Saman liittymän valot ovat samassa vaiheessa (OSM:ssä tulosuunnilla on usein omat
+  valosolmunsa; enintään 60 m toisistaan olevat ovat samaa liittymää): vahvimman tulosuunnan kanssa
+  yhden- tai vastakkaissuuntaiset vuorottelevat muiden kanssa 90 s:n vaiheessa, vihreä jaetaan niiden
+  kapasiteetin mukaan 20–80 % (pelkkä suojatie 70 %), ja kummankin vihreän jälkeen on hetki kaikille
+  punainen. Risteykseen ajava varaa sen omalle ryhmälleen ajoajaksi, väistävä odottaa, kunnes
+  etuajo-oikeutetun tulijan saapumiseen on vähintään 3,5 s, ja ilman valoja yli 12 s (väistävä 25 s)
+  odottanut ryhmä pääsee seuraavaksi (valoissa vuorot jakavat valot, eikä punaista odottava pysäytä
+  vihreällä ajavia). Risteykseen ei ajeta, jos sen jälkeen ei ole tilaa (lyhyet risteyksen sisäiset
   ajoradat mukaan), jottei risteys lukkiudu. Yli 2 minuuttia seissyt auto poistuu (kääntyy pihaan),
   joten ylikuormitetunkaan risteyksen jono ei jää pysyvästi lukkoon.
 - **Kuorma:** verkko ladataan, kun malli on päällä (noin 0,3 s). Sovitus koskee vain liittymäehtoihin
@@ -640,14 +675,17 @@ tavalliseen verrattuna.
   kaistoja pitkin älykkään kuljettajan mallilla
   (IDM: henkilöauto, pakettiauto, kuorma-auto ja rekka omine kiihtyvyyksineen ja aikaväleineen,
   kuorma-autot enintään 83 km/h). Liittymässä reitti valitaan lähtevien ajoratojen määrien
-  suhteessa 1,5 km eteenpäin, ja kaistaa vaihdetaan reitin ja päättyvän kaistan mukaan (sitä
+  suhteessa 1,5 km eteenpäin; reitti ei palaa jo ajetulle ajoradalle eikä käänny 80 m:n matkalla
+  vastakkaiseen suuntaan (erillisten ajoratojen risteyksessä kaksi vasenta käännöstä), koska
+  liittymän sisäinen kierto lukitsisi liittymän. Kaistaa vaihdetaan reitin ja päättyvän kaistan mukaan (sitä
   pienemmällä välillä, mitä lähempänä kaistan loppu on; vaihtaja hidastaa hieman löytääkseen raon,
   ja ensimmäinen kokonaan takana tuleva jättää tilaa), ohittaakseen ja palatakseen oikealle. Jos
   liittymää varten ei ehdi vaihtaa kaistaa, ajetaan ohi. Samalle kaistalle eri ajoradoilta
-  liittyvät vuorottelevat 120 m:n matkalla (vetoketju), eikä autoja päästetä liittymän tai
-  tulokaistan alun yli toisen päälle. Rampeilla
-  kaarteet hidastavat (sivukiihtyvyys enintään 2,2 m/s²), ja liikennevaloissa on yleinen 90 s:n
-  vaihe (vihreä 55 %). Autoja tulee alueelle sen reunan ajoradoilta niiden mallinnetun määrän
+  liittyvät vuorottelevat 120 m:n matkalla (vetoketju; punaista odottava ei ole vuorossa), eikä autoja
+  päästetä liittymän tai tulokaistan alun yli toisen päälle. Liittymän sisäiselle lyhyelle ajoradalle
+  (alle 25 m) auto ajaa suoraan kaistalle, jolta sen reitti jatkuu, koska siinä ei ehdi vaihtaa
+  kaistaa. Rampeilla kaarteet hidastavat (sivukiihtyvyys enintään 2,2 m/s²). Autoja tulee alueelle
+  sen reunan ajoradoilta niiden mallinnetun määrän
   mukaan, ja alueelle tuleva ajorata täytetään valmiiksi (tiheys = määrä / nopeus). Simuloitava
   alue on 1,5 km keskipisteestä ja valitaan uudelleen, kun keskipiste siirtyy 250 m.
 - **Piirto:** autot ovat yksinkertaisia malleja (henkilö- ja pakettiautot värikkäinä, kuorma-autot

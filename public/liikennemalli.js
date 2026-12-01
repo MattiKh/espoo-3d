@@ -14,19 +14,23 @@
 // vuorokausivaihteluun, ja lähimpien pisteiden poikkeama ohjaa sitäkin; kaduilla autoja tulee ja
 // lähtee varrelta.
 // Nopeus tulee lähimmistä samaan suuntaan mittaavista pisteistä suhteessa vapaan liikenteen
-// nopeuteen; rampeilla kaarteet hidastavat.
+// nopeuteen; rampeilla kaarteet hidastavat. Lisäksi bussit (HSL:n HFP, transit.js) mittaavat
+// nopeutta: bussin nopeus suhteessa sen vapaaseen nopeuteen ohjaa ajoradan ja sen jatkeiden
+// nopeutta, kun bussi ei ole pysäkin, liikennevalojen tai kadun liittymän kohdalla eikä
+// bussikaistalla (busSetup, observeBuses). Bussikaistat eivät ole muun liikenteen kaistoja.
 //
 // Autot ajavat kaistoja pitkin älykkään kuljettajan mallilla (IDM). Liittymässä reitti valitaan
 // lähtevien ajoratojen määrien suhteessa, ja kaistaa vaihdetaan reitin, päättyvän kaistan, ohitusten
 // ja oikealla pysymisen mukaan. Samalle kaistalle liittyvät vuorottelevat (vetoketju), ja
-// liikennevaloissa (OpenStreetMap) on yleinen 90 sekunnin vaihe pääsuunnittain. Tasoristeyksissä
-// väistetään tieluokan ja liikenneympyrän mukaan, ja risteys varataan ylitykseen (buildJunctions).
+// liikennevaloissa (OpenStreetMap) saman liittymän valot vuorottelevat 90 sekunnin vaiheessa
+// pääsuunnittain. Tasoristeyksissä väistetään tieluokan ja liikenneympyrän mukaan, ja risteys
+// varataan ylitykseen (buildJunctions).
 // Autot ovat havainnollisia: yksittäiset autot eivät ole todellisia.
 
 import * as THREE from "https://unpkg.com/three@0.169.0/build/three.module.min.js";
 import { deckHeightAt, gameDecksAt, rawElevationAt } from "./bridges.js";
 import { lamValue, watchLam } from "./lam.js";
-import { P, Shape, col } from "./transit.js";
+import { P, Shape, busSamples, col } from "./transit.js";
 
 const MINZOOM = 15; // autot näkyvät tätä lähempää
 const RADIUS = 1000; // m: autot piirretään näin kaukana kartan keskipisteestä
@@ -64,6 +68,7 @@ const LC_TIME = 3.5; // s: kaistanvaihdon kesto
 const LC_CHECK = 1.0; // s: kaistanvaihtoa harkitaan näin usein
 const LC_COOLDOWN = 5; // s: vaihdon jälkeen ei vapaaehtoista vaihtoa
 const CYCLE = 90; // s: liikennevalojen vaihe
+const SIGNAL_GROUP = 60; // m: näin lähellä toisiaan olevat valot ovat samaa liittymää (yhteinen vaihe)
 // Tasoristeys: risteykseen ajava varaa sen omalle suuntaryhmälleen (JUNCTION_SIZE + auton pituus
 // ajoaikana); väistävä odottaa, kunnes etuajo-oikeutetun tulijan saapumiseen on vähintään YIELD_GAP s.
 // Kauemmin kuin FAIR_WAIT (väistävä FAIR_WAIT_YIELD) odottanut ryhmä pääsee seuraavaksi, jottei tasainen
@@ -83,6 +88,20 @@ const A_LAT = 2.2; // m/s²: kaarteen sivukiihtyvyys, josta rampin nopeus
 const FREE = 1.03; // vapaan liikenteen keskinopeus nopeusrajoitukseen nähden
 const SHIFT_DECAY = 18; // m: ajoradan vaihtuessa sivusiirto (OSM:n keskilinjat) tasoittuu tällä matkalla
 const MAX_CARS = 4000;
+// Bussit nopeusmittareina. Bussin vapaa nopeus on rajoitus, enintään BUS_VMAX, ja kaarteissa
+// BUS_A_LAT:n mukainen; tätä vähintään BUS_FREE-osuudella ajava bussi on vapaassa liikenteessä.
+// Pysäkin ympäriltä ei mitata jarrutus- ja kiihdytysmatkalta (BUS_BRAKE, BUS_ACCEL), valojen
+// ympäriltä BUS_SIGNAL (ennen, jälkeen) eikä kadun liittymästä BUS_JUNCTION, eikä jyrkemmin kuin
+// BUS_ACC kiihdyttävää tai jarruttavaa, ovet auki seisovaa tai BUS_STAND s seissyttä (tauko).
+// Havainto ohjaa ajoradan suorinta jatketta kumpaankin suuntaan BUS_SPREAD-matkalle (luokittain),
+// ja sen paino vähenee e-kertaisesti BUS_MEMORY sekunnissa. Bussien osuus nopeudesta on w / (w +
+// BUS_HALF), kun w on havaintojen paino (noin sekuntia, enintään BUS_CAP), LAM-pisteen omalla
+// ajoradallaan LAM_WEIGHT ja kadun oletuksen (vapaa liikenne) STREET_WEIGHT.
+const BUS_EVERY = 1000; // ms: uudet bussien sijainnit käsitellään näin usein
+const BUS_VMAX = 85 / 3.6, BUS_FREE = 0.85, BUS_A_LAT = 1.5;
+const BUS_BRAKE = 1.2, BUS_ACCEL = 0.8, BUS_SIGNAL = [80, 60], BUS_JUNCTION = 25;
+const BUS_ACC = 0.5, BUS_STAND = 45, BUS_TURN = 25;
+const BUS_SPREAD = [500, 400, 200, 150, 120], BUS_MEMORY = 300, BUS_HALF = 6, BUS_CAP = 20, LAM_WEIGHT = 2, STREET_WEIGHT = 0.3;
 
 // Ajoneuvot: pituus (m), kiihtyvyys ja mukava jarrutus (m/s²), aikaväli edellä ajavaan (s),
 // pienin väli (m) ja suurin nopeus (m/s; kuorma-autot 80 km/h). Osuudet tulevat LAM-pisteiden luokista.
@@ -175,7 +194,8 @@ function loadNetwork(d) {
       next: [], prev: [], nextMap: new Map(), signals: [], zip: null,
       cars: Array.from({ length: lanes }, () => []), target: null, heightAt: 0, retryAt: 0,
       flow: 0, typical: 0, ratio: 1, speed: (limit / 3.6) * FREE, near: [], dirTo: null,
-      inflow: 0, feedLanes: null, credit: Math.random(),
+      inflow: 0, feedLanes: null, credit: Math.random(), lamV: null, lamW: 0,
+      busLane: !!(flags & 8), blind: null, ahead: null, behind: null, busW: 0, busR: 0, busAt: 0,
     };
     L.vcurve = curveLimits(L);
     return L;
@@ -203,20 +223,36 @@ function loadNetwork(d) {
   // päättyy siihen tai siihen liittyy muu kuin pää- tai kokoojakatu (paikallinen liikenne).
   nodeOpen = Uint8Array.from(d.solmut);
   for (const L of links) if (L.kind >= 3) nodeOpen[L.a] = nodeOpen[L.b] = 1;
-  // Valot: pääsuunnat (pohjois–etelä 0, itä–länsi 1) vuorottelevat; vihreä jaetaan suuntien
-  // kapasiteetin mukaan (30–70 %), ja kummankin vihreän jälkeen on hetki kaikille punainen.
-  const byNode = new Map();
-  for (const [i, s, id] of d.valot) {
-    const L = links[i], [tx, ty] = tangentAt(L, s / 10), sig = { s: s / 10, phase: (id * 7919) % CYCLE, axis: Math.abs(tx) > Math.abs(ty) ? 1 : 0 };
+  // Valot: saman liittymän valot ovat samassa vaiheessa (OSM:ssä tulosuunnilla on usein omat
+  // valosolmunsa; enintään SIGNAL_GROUP m toisistaan olevat ovat samaa liittymää). Tulosuunnat jaetaan
+  // kahteen pääsuuntaan: vahvimman tulosuunnan (kaistat × kapasiteetti) kanssa yhden- tai vastakkais-
+  // suuntaiset (0) ja muut (1). Pääsuunnat vuorottelevat, vihreä jaetaan niiden kapasiteetin mukaan
+  // (20–80 %; pelkkä suojatie 70 %), ja kummankin vihreän jälkeen on hetki kaikille punainen.
+  const sigs = d.valot.map(([i, s, id]) => {
+    const L = links[i], sig = { s: s / 10, phase: 0, axis: 0, from: 0, to: 1 };
     L.signals.push(sig);
-    if (!byNode.has(id)) byNode.set(id, []);
-    byNode.get(id).push([L, sig]);
+    return { L, sig, id, p: posOn(L, s / 10, 0, [0, 0]), t: tangentAt(L, s / 10) };
+  });
+  const top = sigs.map((_, k) => k), group = (k) => (top[k] === k ? k : (top[k] = group(top[k])));
+  for (let a = 0; a < sigs.length; a++) {
+    for (let b = a + 1; b < sigs.length; b++) {
+      if (Math.hypot(sigs[a].p[0] - sigs[b].p[0], sigs[a].p[1] - sigs[b].p[1]) < SIGNAL_GROUP) top[group(a)] = group(b);
+    }
   }
-  for (const list of byNode.values()) {
-    const cap = [0, 0];
-    for (const [L, sig] of list) cap[sig.axis] += L.lanes * CAPACITY[L.kind];
-    const share = cap[0] && cap[1] ? clamp(cap[0] / (cap[0] + cap[1]), 0.3, 0.7) : 0.6;
-    for (const [, sig] of list) [sig.from, sig.to] = sig.axis === 0 ? [0, share - 0.05] : [share, 0.95];
+  const groups = new Map();
+  sigs.forEach((g, k) => (groups.get(group(k)) ?? groups.set(group(k), []).get(group(k))).push(g));
+  for (const list of groups.values()) {
+    const cap = (g) => g.L.lanes * CAPACITY[g.L.kind], main = list.reduce((a, g) => (cap(g) > cap(a) ? g : a));
+    const sum = [0, 0];
+    for (const g of list) {
+      g.sig.axis = Math.abs(g.t[0] * main.t[0] + g.t[1] * main.t[1]) > 0.7 ? 0 : 1;
+      sum[g.sig.axis] += cap(g);
+    }
+    const share = sum[1] ? clamp(sum[0] / (sum[0] + sum[1]), 0.2, 0.8) : 0.7, phase = (Math.min(...list.map((g) => g.id)) * 7919) % CYCLE;
+    for (const { sig } of list) {
+      sig.phase = phase;
+      [sig.from, sig.to] = sig.axis === 0 ? [0, share - 0.05] : [share, 0.95];
+    }
   }
   buildJunctions();
   // Haarautumattomat ketjut (solmussa yksi tulija ja yksi lähtijä): ketjun ajoradoilla on sama määrä,
@@ -261,6 +297,62 @@ function loadNetwork(d) {
     L.near.length = Math.min(L.near.length, 4);
     const own = L.near.find(([sd]) => sd.link === L);
     L.dirTo = (own ?? L.near[0])?.[0].town ?? null;
+  }
+  busSetup(d.pysakit ?? []);
+}
+
+// Bussien mittauksia varten: ajoradan suorin jatke kumpaankin suuntaan (enintään BUS_TURN asteen
+// käännös) ja alueet, joilla bussin nopeus ei kerro muusta liikenteestä: pysäkki jarrutus- ja
+// kiihdytysmatkoineen, liikennevalot, kadun liittymät (vähintään kolme suuntaa) ja liikenneympyrät.
+// Ajoradan pään yli alue jatkuu kaikille edeltäjille tai seuraajille.
+function busSetup(stops) {
+  const turn = Math.cos(BUS_TURN * D2R);
+  for (const L of links) {
+    const [tx, ty] = tangentAt(L, L.len);
+    let best = turn;
+    for (const N of L.next) {
+      const [nx, ny] = tangentAt(N, 0), c = tx * nx + ty * ny;
+      if (c > best) { best = c; L.ahead = N; }
+    }
+    const [nx, ny] = tangentAt(L, 0);
+    best = turn;
+    for (const B of L.prev) {
+      const [bx, by] = tangentAt(B, B.len), c = bx * nx + by * ny;
+      if (c > best) { best = c; L.behind = B; }
+    }
+  }
+  const blind = (L, s0, s1, depth = 0) => {
+    if (s0 < 0 && depth < 4) for (const B of L.prev) blind(B, B.len + s0, B.len, depth + 1);
+    if (s1 > L.len && depth < 4) for (const N of L.next) blind(N, 0, s1 - L.len, depth + 1);
+    const a = Math.max(0, s0), b = Math.min(L.len, s1);
+    if (b > a) (L.blind ??= []).push([a, b]);
+  };
+  for (const [i, s] of stops) {
+    const L = links[i], v = Math.min(L.vmax, BUS_VMAX);
+    blind(L, s / 10 - (v * v) / (2 * BUS_BRAKE) - 15, s / 10 + (v * v) / (2 * BUS_ACCEL) + 20);
+  }
+  const arms = new Map(), street = new Set();
+  const arm = (a, b) => (arms.get(a) ?? arms.set(a, new Set()).get(a)).add(b);
+  for (const L of links) {
+    arm(L.a, L.b);
+    arm(L.b, L.a);
+    if (L.kind >= 2) { street.add(L.a); street.add(L.b); }
+  }
+  for (const L of links) {
+    for (const sig of L.signals) blind(L, sig.s - BUS_SIGNAL[0], sig.s + BUS_SIGNAL[1]);
+    if (street.has(L.b) && arms.get(L.b).size >= 3) blind(L, L.len - BUS_JUNCTION, L.len + BUS_JUNCTION);
+    if (L.roundabout) blind(L, -BUS_JUNCTION, L.len + BUS_JUNCTION);
+  }
+  for (const L of links) {
+    if (!L.blind) continue;
+    L.blind.sort((p, q) => p[0] - q[0]);
+    const merged = [L.blind[0]];
+    for (const [a, b] of L.blind.slice(1)) {
+      const last = merged[merged.length - 1];
+      if (a <= last[1]) last[1] = Math.max(last[1], b);
+      else merged.push([a, b]);
+    }
+    L.blind = merged;
   }
 }
 
@@ -674,8 +766,10 @@ function updateModel(now = Date.now()) {
     L.ratio = r / w;
     prior[L.i] = L.typical * L.ratio;
     sigma[L.i] = (L.kind === 0 ? 0.3 : L.kind === 1 ? 0.4 : 0.5) * Math.max(prior[L.i], L.kind === 0 ? 200 : L.kind === 1 ? 100 : 30);
-    // Kadun nopeus rajoituksen mukaan (pääväylien mittaukset eivät kerro kadun sujuvuudesta).
-    L.speed = L.kind >= 2 ? L.vmax * FREE_STREET : L.vmax * FREE * (vw > 0.02 ? vr / vw : 1);
+    // Pääväylien mittaukset eivät kerro kadun sujuvuudesta.
+    L.lamV = L.kind <= 1 && vw > 0.02 ? vr / vw : null;
+    L.lamW = vw;
+    setSpeed(L, now);
   }
   const obs = stationDirs.filter((sd) => sd.measured != null).map((sd) => [sd.link.i, sd.measured, 0.05 * sd.measured + 30]);
   const f = solveFlows(prior, sigma, obs);
@@ -689,6 +783,104 @@ function updateModel(now = Date.now()) {
   const stations = new Set(stationDirs.map((sd) => sd.id)), freshStations = new Set(stationDirs.filter((sd) => sd.measured != null).map((sd) => sd.id));
   summary = { fresh: freshStations.size, total: stations.size, ratio: global, time: t };
   updateEntries();
+}
+
+// Ajoradan nopeus: vapaa nopeus kerrottuna sujuvuudella, joka on lähimpien LAM-pisteiden (pääväylät;
+// kadulla oletuksena vapaa liikenne) ja bussien havaintojen painotettu keskiarvo.
+function setSpeed(L, now) {
+  const free = L.kind >= 2 ? L.vmax * FREE_STREET : L.vmax * FREE;
+  let w = L.lamV != null ? LAM_WEIGHT * Math.min(1, L.lamW) : STREET_WEIGHT, r = (L.lamV ?? 1) * w;
+  const bus = busState(L, now);
+  if (bus) {
+    const c = bus[1] / (bus[1] + BUS_HALF);
+    r += bus[0] * c;
+    w += c;
+  }
+  L.speed = (free * r) / w;
+}
+
+// Bussien havainnot ajoradalla: [sujuvuus (bussin nopeus suhteessa vapaaseen, 0–1), paino] tai null.
+function busState(L, now) {
+  if (!L.busW) return null;
+  const w = L.busW * Math.exp((L.busAt - now) / (BUS_MEMORY * 1000));
+  return w > 0.05 ? [L.busR / L.busW, w] : null;
+}
+
+function addBus(L, r, w, now) {
+  const k = L.busW ? Math.exp((L.busAt - now) / (BUS_MEMORY * 1000)) : 0, sum = L.busW * k + w;
+  const cap = Math.min(1, BUS_CAP / sum); // hitaasti ajavan bussin monet näytteet eivät ohjaa liian kauan
+  L.busW = sum * cap;
+  L.busR = (L.busR * k + w * r) * cap;
+  L.busAt = now;
+}
+
+// Bussin sijainti ajoradalle: lähin simuloitavan alueen ajorata, jonka suunta on enintään BUS_TURN
+// asteen päässä bussin suunnasta ja jonka kaistoilla bussi on (transit.js siirtää bussin menosuunnan
+// oikeanpuoleisimmalle kaistalle). Palauttaa [ajorata, matka alusta, osan indeksi] tai null.
+function matchBus(x, y, hx, hy) {
+  const turn = Math.cos(BUS_TURN * D2R);
+  let best = null, bestScore = Infinity;
+  for (const L of domain) {
+    const [x0, y0, x1, y1] = L.box;
+    if (x < x0 - 15 || x > x1 + 15 || y < y0 - 15 || y > y1 + 15) continue;
+    for (let j = 0; j < L.n - 1; j++) {
+      const ax = L.x[j], ay = L.y[j], dx = L.x[j + 1] - ax, dy = L.y[j + 1] - ay, l = Math.hypot(dx, dy);
+      if (l < 0.01) continue;
+      const u = ((x - ax) * dx + (y - ay) * dy) / l, align = (dx * hx + dy * hy) / l;
+      if (u < -1 || u > l + 1 || align < turn) continue;
+      const lat = ((x - ax) * dy - (y - ay) * dx) / l; // oikealle menosuuntaan nähden
+      if (lat < L.o0 - (L.lanes - 1) * L.w - 2 || lat > L.o0 + L.w + 2) continue;
+      const score = Math.abs(lat - L.o0) + 10 * (1 - align);
+      if (score < bestScore) { bestScore = score; best = [L, L.s[j] + clamp(u, 0, l), j]; }
+    }
+  }
+  return best;
+}
+
+const blindAt = (L, s) => !!L.blind?.some(([a, b]) => s >= a && s <= b);
+
+// Bussin näyte havainnoksi: sujuvuus ajoradalle ja painottuen sen suorimmille jatkeille.
+function busSample(s, st, now) {
+  if (s.stop || s.door || s.hdg == null || Math.abs(s.acc ?? 0) > BUS_ACC) return false;
+  if (st.still != null && s.t - st.still > BUS_STAND * 1000) return false;
+  const m = matchBus(s.x, s.y, Math.sin(s.hdg * D2R), Math.cos(s.hdg * D2R));
+  if (!m) return false;
+  const [L, at, j] = m;
+  if (L.busLane || blindAt(L, at)) return false;
+  const curve = Math.sqrt(BUS_A_LAT / A_LAT), free = Math.min(L.vmax, BUS_VMAX, curve * L.vcurve[j], curve * L.vcurve[j + 1]);
+  const r = clamp(s.spd / (BUS_FREE * free), 0, 1), spread = BUS_SPREAD[L.kind];
+  addBus(L, r, 1, now);
+  let d = L.len - at;
+  for (let N = L.ahead, k = 0; N && d < spread && k < 20; d += N.len, N = N.ahead, k++) addBus(N, r, Math.exp((-2 * d) / spread), now);
+  d = at;
+  for (let B = L.behind, k = 0; B && d < spread && k < 20; d += B.len, B = B.behind, k++) addBus(B, r, Math.exp((-2 * d) / spread), now);
+  return true;
+}
+
+// Uudet bussien näytteet simuloitavalta alueelta (transit.js:n HFP-syöte).
+const busSeen = new WeakMap(); // ajoneuvo → { t: viimeisin käsitelty näyte, still: seisomisen alku }
+let busStats = { seen: 0, used: 0 };
+
+function observeBuses(now) {
+  if (!domainRef) return;
+  const [cx, cy] = domainRef, R = RADIUS + SIM_MARGIN;
+  let seen = 0, used = 0;
+  for (const [v, samples] of busSamples()) {
+    let st = busSeen.get(v), near = false, ok = false;
+    if (!st) busSeen.set(v, (st = { t: 0, still: null }));
+    for (const s of samples) {
+      if (s.t <= st.t) continue;
+      st.t = s.t;
+      if (s.spd < 0.5) st.still ??= s.t;
+      else st.still = null;
+      if (Math.hypot(s.x - cx, s.y - cy) > R) continue;
+      near = true;
+      if (busSample(s, st, now)) ok = true;
+    }
+    if (near) seen++;
+    if (ok) used++;
+  }
+  busStats = { seen, used };
 }
 
 // ------------------------------------------------------------ simulointi
@@ -767,7 +959,10 @@ function extendRoute(c) {
   let L = c.route.length ? c.route[c.route.length - 1] : c.link;
   let ahead = c.link.len - c.s + c.route.reduce((a, R) => a + R.len, 0);
   while (ahead < ROUTE_AHEAD) {
-    const cand = L.next.filter((N) => L.nextMap.get(N).some((j) => j >= 0));
+    // Ei paluuta reitillä olleelle ajoradalle eikä U-käännöstä lyhyiden ajoratojen kautta (erillisten
+    // ajoratojen risteyksessä kaksi vasenta käännöstä): liittymän sisäinen kierto lukitsisi liittymän.
+    const all = L.next.filter((N) => L.nextMap.get(N).some((j) => j >= 0)), ok = all.filter((N) => !uTurn(c, N));
+    const cand = ok.length ? ok : all;
     const exit = nodeOpen[L.b] ? Math.max(0, nodeIn[L.b] - nodeOut[L.b]) : 0;
     const N = cand.length ? pickWeighted([...cand, null], [...cand.map((n) => Math.max(n.flow, 1)), cand.length ? exit : 1]) : null;
     if (!N) { c.routeEnd = true; break; }
@@ -778,11 +973,30 @@ function extendRoute(c) {
   c.valid = null;
 }
 
+const U_TURN = 80; // m: näin lyhyen matkan sisällä vastakkaiseen suuntaan kääntyminen on U-käännös
+
+function uTurn(c, N) {
+  if (N === c.link || c.route.includes(N)) return true;
+  const [nx, ny] = tangentAt(N, Math.min(N.len, 10));
+  let d = 0;
+  for (let r = c.route.length - 1; r >= -1 && d < U_TURN; r--) {
+    const A = r >= 0 ? c.route[r] : c.link, [ax, ay] = tangentAt(A, Math.max(0, A.len - 10));
+    if (ax * nx + ay * ny < -0.8) return true;
+    d += r >= 0 ? A.len : c.s;
+  }
+  return false;
+}
+
 // Kaistat, joilta reitti jatkuu vaihtamatta kaistaa (ajoradan kaista → boolean). Jos sellaista ei
 // ole, kelpaavat kaistat, jotka jatkuvat seuraavalle ajoradalle (kaistaa vaihdetaan myöhemmin).
 function validLanes(c) {
   if (c.valid) return c.valid;
-  const chain = [c.link, ...c.route];
+  c.valid = validChain([c.link, ...c.route]);
+  return c.valid;
+}
+
+// Kelpaavat kaistat ketjun ensimmäisellä ajoradalla (validLanes).
+function validChain(chain) {
   let valid = new Array(chain[chain.length - 1].lanes).fill(true);
   for (let r = chain.length - 2; r >= 0; r--) {
     const A = chain[r], m = A.nextMap.get(chain[r + 1]);
@@ -791,7 +1005,6 @@ function validLanes(c) {
     if (!v.some(Boolean)) v = new Array(A.lanes).fill(true);
     valid = v;
   }
-  c.valid = valid;
   return valid;
 }
 
@@ -971,7 +1184,9 @@ function mayEnter(c, J) {
   for (let h = 0; h < J.res.length; h++) {
     if (h === g) continue;
     if (J.res[h] > simTime) return false;
-    // Kauan odottanut toinen ryhmä ensin (väistävää odotetaan pidempään).
+    // Kauan odottanut toinen ryhmä ensin (väistävää odotetaan pidempään). Valoissa vuorot jakavat valot:
+    // punaista odottava ei pysäytä vihreällä ajavia.
+    if (J.signal) continue;
     const waited = simTime - J.waiting[h];
     if (waited > (J.yields.size && h > 0 ? FAIR_WAIT_YIELD : FAIR_WAIT) && J.waiting[h] < mine) return false;
   }
@@ -1054,10 +1269,12 @@ function leaderOf(c, list, k, t) {
     if (feeders) {
       for (const [F, lane] of feeders) {
         if (F === c.link && lane === c.lane) continue;
-        // Lähin, joka on liittymää lähempänä kuin tämä auto ja jatkaa samalle kaistalle.
+        // Lähin, joka on liittymää lähempänä kuin tämä auto ja jatkaa samalle kaistalle (punaista
+        // odottava ei ole vuorossa).
         for (const o of F.cars[lane]) {
           const rem = F.len - o.s;
           if (rem >= dist || o.route[0] !== N || F.nextMap.get(N)[o.lane] !== j) continue;
+          if (F.signals.some((sig) => o.s < sig.s && redAt(sig, t))) continue;
           const g = dist - rem - o.len;
           if (g < gap) { gap = g; vl = o.v; }
           break;
@@ -1188,8 +1405,18 @@ function removeCar(c) {
 function crossOver(c) {
   if (!c.route.length) extendRoute(c);
   const L = c.link, N = c.route[0];
-  const j = N ? L.nextMap.get(N)[c.lane] : -1;
+  let j = N ? L.nextMap.get(N)[c.lane] : -1;
   if (!N || j < 0 || !domain.has(N)) { removeCar(c); return; }
+  // Liittymän sisäisellä lyhyellä ajoradalla (erillisten ajoratojen risteys) kaistaa ei ehdi vaihtaa:
+  // auto ajaa suoraan lähimmälle kaistalle, jolta sen reitti jatkuu.
+  if (N.len < INNER && c.route.length > 1) {
+    const valid = validChain(c.route);
+    if (!valid[j]) {
+      let best = -1;
+      for (let i = 0; i < N.lanes; i++) if (valid[i] && (best < 0 || Math.abs(i - j) < Math.abs(best - j))) best = i;
+      if (best >= 0) j = best;
+    }
+  }
   // Liittymässä toiselta ajoradalta juuri tullut on edellä: odotetaan, ettei autoja ole päällekkäin.
   const first = N.cars[j][0];
   if (first && first.s - first.len < c.s - L.len + 0.3) {
@@ -1404,8 +1631,9 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
   root.add(...Object.values(meshes));
   root.visible = false;
 
-  let visible = startVisible, active = false, unwatch = null, lamChanged = true, modelAt = 0, lastFrame = 0, acc = 0;
-  const timing = { korkeus: 0, simulointi: 0, piirto: 0, malli: 0 }; // ms piirtokertaa kohden (malli: viimeisin päivitys)
+  let visible = startVisible, active = false, unwatch = null, lamChanged = true, modelAt = 0, lastFrame = 0, acc = 0, busAt = 0;
+  // ms piirtokertaa kohden (malli: viimeisin päivitys, bussit: sekunnin välein tehtävä käsittely)
+  const timing = { korkeus: 0, simulointi: 0, piirto: 0, malli: 0, bussit: 0 };
   const listeners = [];
   const emit = () => { for (const fn of listeners) fn(); };
 
@@ -1580,6 +1808,13 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       emit();
     }
     if (!domainRef || Math.hypot(cx - domainRef[0], cy - domainRef[1]) > MOVE) updateDomain(cx, cy);
+    if (ctx.now - busAt >= BUS_EVERY) {
+      busAt = ctx.now;
+      const t = performance.now(), wall = Date.now();
+      observeBuses(wall);
+      for (const L of domain) setSpeed(L, wall);
+      timing.bussit += (performance.now() - t - timing.bussit) * 0.3;
+    }
     const t0 = performance.now();
     fillHeights(ctx, cx, cy);
     const t1 = performance.now();
@@ -1633,6 +1868,8 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     const dist = near ? Math.hypot(near.x - L.x[0], near.y - L.y[0]) : 0;
     const measured = near ? `LAM-piste ${near.name.replace(/_/g, " ")}, klo ${new Date(near.measuredAt).toLocaleTimeString("fi-FI", { hour: "2-digit", minute: "2-digit" })}`
       + (own ? "" : `, ${(dist / 1000).toLocaleString("fi-FI", { maximumFractionDigits: 1 })} km`) : null;
+    const now = Date.now(), bus = busState(L, now), free = L.kind >= 2 ? L.vmax * FREE_STREET : L.vmax * FREE;
+    const ago = Math.round((now - L.busAt) / 60000);
     const rows = [
       ["Ajoneuvo", `${TYPES[c.type].name}, ${num(c.v * 3.6)} km/h`],
       ["Liikennettä nyt", `${num(L.flow)} ajon./h${pct == null ? "" : ` (${pct >= 0 ? "+" : "−"}${Math.abs(pct)} % tavallisesta)`}`],
@@ -1642,7 +1879,10 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
         ? ["Lähde", `${L.kavl != null ? `Espoon liikennemäärä ${num(L.kavl)} ajon./vrk suuntaan (arki)` : "Kadun tyypillinen määrä"}`
           + `; vaihtelu lähimmistä LAM-pisteistä${measured ? ` (${near.name.replace(/_/g, " ")})` : ""}`]
         : ["Mittaus", measured ?? "Ei tuoretta mittausta lähellä: tavallinen määrä"],
-    ];
+      bus && bus[1] > 0.5
+        ? ["Bussien mukaan", `${num(free * bus[0] * 3.6)} km/h (${ago < 1 ? "juuri nyt" : `${ago} min sitten`})`]
+        : null,
+    ].filter(Boolean);
     const kindName = ["Pääväylä", "Ramppi", "Katu", "Katu", "Asuntokatu"][L.kind];
     return el("div", { class: "pop" },
       el("div", { class: "kind" }, "Mallinnettu ajoneuvo"),
@@ -1650,7 +1890,8 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
       el("table", {}, rows.map(([k, v]) => el("tr", {}, el("th", {}, k), el("td", {}, v)))),
       el("p", { class: "more" }, "Autot on mallinnettu: pääväylien määrät ja nopeudet perustuvat Fintrafficin LAM-pisteiden "
         + "mittauksiin (liikenne jaetaan tieverkolle ja rampeille pisteiden välisistä eroista), katujen määrät Espoon "
-        + "liikennemääriin ja lähimpien pisteiden vaihteluun. Yksittäiset autot eivät ole todellisia."));
+        + "liikennemääriin ja lähimpien pisteiden vaihteluun. Nopeutta tarkentavat HSL:n bussien reaaliaikaiset "
+        + "nopeudet pysäkkien, valojen ja liittymien ulkopuolella. Yksittäiset autot eivät ole todellisia."));
   }
 
   return {
@@ -1675,7 +1916,10 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
     // Mittauksia varten (selaimen konsoli).
     stats() {
       const ms = Object.fromEntries(Object.entries(timing).map(([key, v]) => [key, +v.toFixed(2)]));
-      return { autoja: carCount, ajoratoja: domain.size, tulijoita: entries.length, asemia: stationDirs.length, ms, ...summary };
+      return {
+        autoja: carCount, ajoratoja: domain.size, tulijoita: entries.length, asemia: stationDirs.length,
+        busseja: busStats.seen, mittaavia: busStats.used, ms, ...summary,
+      };
     },
     // Vianetsintää varten (selaimen konsoli): ajoradat ja simuloitava alue.
     inspect: () => ({ links, domain }),

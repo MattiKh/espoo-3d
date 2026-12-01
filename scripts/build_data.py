@@ -2463,6 +2463,7 @@ TRAFFIC_KAVL_REACH = 20.0  # m: Espoon liikennemäärä kytketään näin lähel
 TRAFFIC_TOL = 0.5  # m: ajoradan muodon yksinkertaistus
 TRAFFIC_SIDE = 25.0  # m: liittymässä tien puoli katsotaan näin kaukaa solmusta
 TRAFFIC_STOP = 3.0  # m: pysäytysviiva näin paljon ennen liikennevalojen solmua
+TRAFFIC_BUS_STOP_REACH = 25.0  # m: bussipysäkki kytketään ajorataan, jonka oikeasta reunasta se on enintään näin kaukana
 LAM_API = "https://tie.digitraffic.fi/api/tms/v1"
 LAM_DAYS = 21  # päivää historiaa: kolme viikkoa, eli jokaista viikonpäivää kolme
 LAM_REACH = 40.0  # m: asema kytketään enintään näin kaukana olevaan ajorataan
@@ -2695,11 +2696,21 @@ def traffic_lane_maps(node, ins, outs, links):
                 if no - 1 - (ol + j) >= 0:
                     maps[(k, out)][nk - 1 - j] = no - 1 - (ol + j)
             ol += nk
+        # Vasemmalta liittyvät siirtävät pääsuunnan kaistoja vain, jos lähtijällä on niille tilaa:
+        # pääsuunta säilyttää kaistansa, ja liittyjä jakaa vasemman kaistan (vuorottelu).
         nm = links[main]["kaistat"]
+        shift = min(ol, max(0, no - nm))
         for t in range(nm):
-            if no - 1 - ol - t < 0:
+            if no - 1 - shift - t < 0:
                 break
-            maps[(main, out)][nm - 1 - t] = no - 1 - ol - t
+            maps[(main, out)][nm - 1 - t] = no - 1 - shift - t
+        # Liittyjä, jolle ei jäänyt kaistaa (esim. monta oikealta liittyvää), jakaa reunakaistan.
+        for k in ins:
+            if all(j < 0 for j in maps[(k, out)]):
+                if k in lefts:
+                    maps[(k, out)][-1] = no - 1
+                else:
+                    maps[(k, out)][0] = 0
         return maps
     for k in ins:
         cand = [o for o in outs if links[o]["pari"] != k]  # ei U-käännöstä
@@ -2724,20 +2735,98 @@ def traffic_lane_maps(node, ins, outs, links):
             il += no
         # Jos pääsuunnalla on tilaa kaikille tulijan kaistoille, vasemmalle erkaneva ramppi jakaa
         # kaistan pääsuunnan kanssa (muuten pääsuunnan kaistat siirtyisivät ja yksi jäisi pois).
+        # Pääsuunta säilyttää aina kaistansa, vaikka vasemmalle erkanevalla olisi yhtä monta kaistaa
+        # kuin tulijalla (erillisten ajoratojen risteyksen välikaista).
         nm = links[main]["kaistat"]
-        shift = 0 if nm >= ni else il
+        shift = 0 if nm >= ni else min(il, ni - nm)
         for t in range(nm):
             if ni - 1 - shift - t < 0:
                 break
             maps[(k, main)][ni - 1 - shift - t] = nm - 1 - t
+        # Kaistojen suunnat (turn:lanes): kaista kytketään vain jatkoille, joiden suuntaan siltä saa ajaa.
+        # Kaista, jonka suuntaan ei ole jatkoa (esim. erillisten ajoratojen risteyksessä kääntyminen on
+        # vasta seuraavassa solmussa), pysyy ennallaan.
+        turns = links[k]["suunnat"]
+        if turns and len(cand) > 1:
+            hx, hy = direction(links[k]["pts"], True)
+            mx, my = direction(links[main]["pts"], False)
+            bend = math.degrees(math.atan2(hx * my - hy * mx, hx * mx + hy * my))  # > 0: vasemmalle
+            role = {main: "left" if bend > 45 else "right" if bend < -45 else "through"}
+            role.update({o: "right" for o in rights})
+            role.update({o: "left" for o in lefts})
+            for i, allowed in enumerate(turns):
+                matched = [o for o in cand if role[o] in allowed]
+                if not matched:
+                    continue
+                for o in cand:
+                    m = maps[(k, o)]
+                    if o not in matched:
+                        m[i] = -1
+                    elif m[i] < 0:
+                        used = [(abs(i2 - i), j) for i2, j in enumerate(m) if j >= 0]
+                        no = links[o]["kaistat"]
+                        m[i] = min(used)[1] if used else 0 if role[o] == "right" else no - 1 if role[o] == "left" else min(i, no - 1)
+        # Jatko, jolle ei jäänyt kaistaa (yksikaistainen katu ja monta suuntaa samalla puolella), jakaa
+        # tulijan reunakaistan.
+        for o in cand:
+            if all(j < 0 for j in maps[(k, o)]):
+                if o in lefts:
+                    maps[(k, o)][-1] = links[o]["kaistat"] - 1
+                else:
+                    maps[(k, o)][0] = 0
     return maps
+
+
+def traffic_bus_lanes(tags, forward, oneway):
+    """Bussikaistat menosuunnassa (OSM): (bussikaistojen määrä ajoradan oikeassa reunassa, onko suunnalla
+    bussikaistaa). Kaistakohtainen tieto (bus:lanes, psv:lanes) ratkaisee, jos se on; muuten lanes:bus,
+    lanes:psv tai busway=lane. Kaksisuuntaisella tiellä suunnan kertoo :forward tai :backward (busway:right
+    ja busway:left), ja kaistamäärä ilman suuntaa jaetaan tasan."""
+    sfx = "" if oneway else ":forward" if forward else ":backward"
+    for key in ("bus:lanes", "psv:lanes"):
+        if tags.get(key + sfx):
+            parts = tags[key + sfx].split("|")
+            n = 0
+            while n < len(parts) and parts[-1 - n] in ("designated", "only"):
+                n += 1
+            return n, any(p in ("designated", "only") for p in parts)
+    for key in ("lanes:bus", "lanes:psv"):
+        if tags.get(key + sfx, "").isdigit():
+            n = int(tags[key + sfx])
+            return n, n > 0
+        if not oneway and tags.get(key, "").isdigit():
+            n = int(tags[key]) // 2
+            return n, n > 0
+    side = tags.get("busway:right" if forward else "busway:left") or tags.get("busway:both") \
+        or (tags.get("busway") if forward or not oneway else None)
+    return (1, True) if side == "lane" else (0, False)
+
+
+def traffic_turns(tags, forward, oneway, lanes, bus):
+    """Kaistojen sallitut suunnat oikealta vasemmalle (OSM turn:lanes, kaksisuuntaisella tiellä
+    :forward tai :backward): [{"through", "left", "right"}, ...] muun liikenteen kaistoille (oikean
+    reunan bussikaistat pois) tai None, jos tietoa ei ole tai kaistamäärä ei täsmää."""
+    v = tags.get("turn:lanes" if oneway else "turn:lanes:forward" if forward else "turn:lanes:backward")
+    parts = v.split("|") if v else []
+    if len(parts) != lanes:
+        return None
+    out = []
+    for part in reversed(parts):
+        kinds = set()
+        for t in part.split(";"):
+            t = t.strip()
+            kinds.add("left" if t in ("left", "slight_left", "sharp_left", "reverse")
+                      else "right" if t in ("right", "slight_right", "sharp_right") else "through")
+        out.append(kinds)
+    return out[bus:]
 
 
 def traffic_network():
     """Ajotiet suunnattuina linkkeinä (OSM): pääväylät rampeineen ja kadut (TRAFFIC_CLASS). Väylät
     katkaistaan solmuihin, joissa ne yhtyvät toisiin ajoteihin, ja kaksisuuntaisesta tulee linkki
-    kumpaankin suuntaan. Palauttaa (linkit, solmujen paikat, solmut, joihin liittyy muita ajoteitä
-    (huoltotiet, pihat), liikennevalojen solmut)."""
+    kumpaankin suuntaan. Bussikaista (traffic_bus_lanes) jätetään muun liikenteen kaistoista pois
+    (OSM:n kaistamäärässä se on mukana) ja merkitään lipulla. Palauttaa (linkit, solmujen paikat,
+    solmut, joihin liittyy muita ajoteitä (huoltotiet, pihat), liikennevalojen solmut)."""
     ways, _ = landcover_osm()
     picked, uses_other = [], collections.Counter()
     for tags, pts, ids in ways:
@@ -2783,13 +2872,17 @@ def traffic_network():
             pair = []
             for sign, nl in dirs:
                 p_, i_ = (seg_pts, seg_ids) if sign > 0 else (seg_pts[::-1], seg_ids[::-1])
+                nl, (nb, has_bus) = max(1, nl), traffic_bus_lanes(tags, sign > 0, oneway)
+                bus = min(nb, nl - 1)
                 pair.append(len(links))
                 links.append({
-                    "pts": p_, "ids": i_, "luokka": TRAFFIC_CLASS[hw], "kaistat": max(1, nl),
+                    "pts": p_, "ids": i_, "luokka": TRAFFIC_CLASS[hw], "kaistat": nl - bus,
                     # Oikeanpuoleisimman kaistan keskikohta keskilinjasta oikealle: yksisuuntaisella ajorata on
                     # keskilinjan kohdalla, kaksisuuntaisella menosuunnan kaistat ovat keskilinjan oikealla puolella.
-                    "o0": (nl - 1) / 2 * width if oneway else (nl - 0.5) * width,
-                    "leveys": width, "rajoitus": limit, "liput": flags, "nimi": name, "pari": None,
+                    # Bussikaistat ovat oikeassa reunassa, joten muun liikenteen kaistat alkavat niiden vasemmalta.
+                    "o0": ((nl - 1) / 2 if oneway else nl - 0.5) * width - bus * width,
+                    "leveys": width, "rajoitus": limit, "liput": flags | (8 if has_bus else 0), "nimi": name, "pari": None,
+                    "suunnat": traffic_turns(tags, sign > 0, oneway, nl, bus),
                 })
             if len(pair) == 2:
                 links[pair[0]]["pari"], links[pair[1]]["pari"] = pair[1], pair[0]
@@ -2908,19 +3001,63 @@ def traffic_volumes(links):
     return out
 
 
+def traffic_bus_stops(links):
+    """Bussipysäkit (OSM highway=bus_stop) ajoradoille: pysäkki kuuluu ajoradalle, jonka oikealla
+    puolella se on lähimpänä oikeanpuoleisimman kaistan reunaa (enintään TRAFFIC_BUS_STOP_REACH metriä).
+    Kaksisuuntaisen kadun pysäkki kuuluu siis vain sen suunnan ajoradalle, jonka puolella se on.
+    Palauttaa [[ajorata, matka ajoradan alusta (m)], ...]."""
+    w, s, e, n = ESPOO_LONLAT
+    query = (f'[out:json][timeout:120];(node["highway"="bus_stop"]({s},{w},{n},{e});'
+             f'node["public_transport"="platform"]["bus"="yes"]({s},{w},{n},{e}););out;')
+    with open(overpass_post(query, os.path.join(CACHE, "bussipysakit_osm.json")), encoding="utf-8") as fh:
+        stops = {el["id"]: stream_xy(el["lon"], el["lat"]) for el in json.load(fh)["elements"] if el["type"] == "node"}
+    reach = TRAFFIC_BUS_STOP_REACH + 15
+    grid = collections.defaultdict(list)
+    for k, l in enumerate(links):
+        acc = 0.0
+        for (ax, ay), (bx, by) in zip(l["pts"], l["pts"][1:]):
+            for cx in range(int((min(ax, bx) - reach) // 50), int((max(ax, bx) + reach) // 50) + 1):
+                for cy in range(int((min(ay, by) - reach) // 50), int((max(ay, by) + reach) // 50) + 1):
+                    grid[(cx, cy)].append((k, ax, ay, bx, by, acc))
+            acc += math.hypot(bx - ax, by - ay)
+    out = []
+    for x, y in stops.values():
+        best, best_d = None, TRAFFIC_BUS_STOP_REACH
+        for k, ax, ay, bx, by, acc in grid.get((int(x // 50), int(y // 50)), ()):
+            dx, dy = bx - ax, by - ay
+            ln = math.hypot(dx, dy)
+            if not ln:
+                continue
+            t = ((x - ax) * dx + (y - ay) * dy) / ln ** 2
+            if not -0.05 <= t <= 1.05:
+                continue
+            l = links[k]
+            lat = ((x - ax) * dy - (y - ay) * dx) / ln  # oikealle menosuuntaan nähden
+            if lat < l["o0"] - 1.0:
+                continue  # vasemmalla: vastakkaisen suunnan pysäkki
+            d = abs(lat - l["o0"] - l["leveys"] / 2)
+            if d < best_d:
+                best, best_d = (k, acc + max(0.0, min(1.0, t)) * ln), d
+        if best:
+            out.append([best[0], best[1]])
+    return sorted(out)
+
+
 def build_traffic_model():
     """Liikennemallin aineisto (public/data/liikennemalli.json, public/liikennemalli.js).
 
-    tiet: [[luokka (TRAFFIC_CLASS), kaistat, oikeanpuoleisimman kaistan siirto keskilinjasta oikealle (dm),
-    kaistan leveys (dm), nopeusrajoitus (km/h), liput (1 silta, 2 tunneli, 4 liikenneympyrä), nimen indeksi
-    tai -1, alkusolmu, loppusolmu, x0, y0, dx1, dy1, ...]], pisteet paikallisina desimetreinä
-    (transit.js:n koordinaatisto), ensimmäinen suoraan ja muut erotuksina edellisestä.
+    tiet: [[luokka (TRAFFIC_CLASS), kaistat (ilman bussikaistoja), oikeanpuoleisimman kaistan siirto
+    keskilinjasta oikealle (dm), kaistan leveys (dm), nopeusrajoitus (km/h), liput (1 silta, 2 tunneli,
+    4 liikenneympyrä, 8 bussikaista), nimen indeksi tai -1, alkusolmu, loppusolmu, x0, y0, dx1, dy1, ...]],
+    pisteet paikallisina desimetreinä (transit.js:n koordinaatisto), ensimmäinen suoraan ja muut
+    erotuksina edellisestä.
     jatkot: tie → [[seuraava tie, [kaista → seuraavan kaista tai -1]], ...] (traffic_lane_maps).
     solmut: 1, jos solmuun liittyy muita ajoteitä (liikenne voi tulla tai lähteä), muuten 0.
     valot: [[tie, pysäytysviivan matka tien alusta (dm), solmun tunnus]].
     asemat: [{id, nimi, suunnat: [{tie, s (dm), kunta, vapaa (km/h), maara: [4 × 96], nopeus: [4 × 24],
     luokat: [4 × 72]} tai null]}]: tavalliset profiilit päivätyypeittäin (fi_daytype).
-    maarat: [[tie, ajon./vrk suuntaan, aamuhuippu %, iltahuippu %, raskas %]] (traffic_volumes)."""
+    maarat: [[tie, ajon./vrk suuntaan, aamuhuippu %, iltahuippu %, raskas %]] (traffic_volumes).
+    pysakit: [[tie, matka tien alusta (dm)]]: bussipysäkit (traffic_bus_stops)."""
     log("liikennemalli (OpenStreetMap, LAM-pisteet, Espoon liikennemäärät)")
     links, where, junctions, signals = traffic_network()
     node_index = {}
@@ -2963,7 +3100,9 @@ def build_traffic_model():
     days = [d for d in (today - datetime.timedelta(days=i) for i in range(1, LAM_DAYS + 8)) if not fi_holiday(d)][:LAM_DAYS]
     stations = traffic_stations(links)
     maarat = traffic_volumes(links)
-    log(f"  {len(links)} ajorataa, {len(valot)} liikennevaloa, {len(stations)} LAM-asemaa, {len(maarat)} ajoradalla "
+    pysakit = [[k, dm(s)] for k, s in traffic_bus_stops(links)]
+    log(f"  {len(links)} ajorataa ({sum(1 for l in links if l['liput'] & 8)} bussikaistallista), {len(valot)} "
+        f"liikennevaloa, {len(pysakit)} bussipysäkkiä, {len(stations)} LAM-asemaa, {len(maarat)} ajoradalla "
         f"Espoon liikennemäärä; historia {days[-1]}–{days[0]}")
     with cf.ThreadPoolExecutor(LAM_WORKERS) as pool:
         jobs = [pool.submit(lam_day, p["tmsNumber"], d) for p, _, _ in stations for d in days]
@@ -2987,8 +3126,8 @@ def build_traffic_model():
     with open(path, "w", encoding="utf-8") as fh:
         json.dump({"lahde": "© OpenStreetMap-tekijät (ODbL), Fintraffic / digitraffic.fi (CC BY 4.0)",
                    "paivat": [str(days[-1]), str(days[0])], "tiet": tiet, "jatkot": nexts, "solmut": solmut,
-                   "nimet": names, "valot": valot, "asemat": asemat, "maarat": maarat}, fh, ensure_ascii=False,
-                  separators=(",", ":"))
+                   "nimet": names, "valot": valot, "asemat": asemat, "maarat": maarat, "pysakit": pysakit}, fh,
+                  ensure_ascii=False, separators=(",", ":"))
     log(f"  → liikennemalli.json: {len(tiet)} ajorataa, {len(asemat)} asemaa, {os.path.getsize(path) / 1e3:.0f} kt")
 
 

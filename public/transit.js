@@ -476,6 +476,16 @@ const railClock = new Clock(RAIL_DELAY);
 const vehicles = new Map();
 let vehicleSeq = 0;
 
+// Bussien viimeisimmät HFP-näytteet liikennemallille (liikennemalli.js käyttää bussin nopeutta muun
+// liikenteen mittarina): [[ajoneuvo, näytteet vanhimmasta uusimpaan]]. Näytteessä t (ms), x ja y
+// (paikalliset metrit, siirretty menosuunnan oikealle kaistalle), spd (m/s), hdg (astetta), acc (m/s²),
+// stop (pysäkillä) ja door (ovet auki).
+export function busSamples() {
+  const out = [];
+  for (const v of vehicles.values()) if (v.kind === "bus" && v.samples.length) out.push([v, v.samples]);
+  return out;
+}
+
 function newVehicle(id, kind, clock) {
   return {
     id, kind, clock, num: ++vehicleSeq, samples: [], trail: [], x: null, y: null,
@@ -838,7 +848,7 @@ function onHfp(topic, payload) {
   if (v.units && !updateUnits(v, unit, x, y, vp.hdg)) return;
   v.cell = p[16];
   v.info = { line: vp.desi, headsign: p[11], dl: vp.dl, spd: vp.spd, veh: v.unitList?.join(" + ") ?? unit };
-  addSample(v, { t, x, y, spd: vp.spd ?? 0, hdg: vp.hdg, stop: vp.stop != null }, inside);
+  addSample(v, { t, x, y, spd: vp.spd ?? 0, hdg: vp.hdg, stop: vp.stop != null, acc: vp.acc, door: vp.drst === 1 }, inside);
 }
 
 const railInfo = new Map();
