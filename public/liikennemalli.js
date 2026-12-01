@@ -2486,16 +2486,18 @@ function trailerRest() {
 }
 
 // Liikennevalo-opastin: tolppa ja kolmen lampun kotelo keltareunaisella taustalevyllä, lamput
-// liikennettä kohti (+y). Palava lamppu on oma mallinsa (pyöreä tai vasemmalle osoittava nuoli), jonka
-// väri tulee instanssista; LAMP_Z: punaisen, keltaisen ja vihreän korkeus (m).
+// liikennettä kohti (+y). Varressa (arm) kotelo on dx m tolpan sivulla (+x on kuljettajan vasen) ja
+// kiinni tolpassa varrella, eikä omaa tolppaa ole. Palava lamppu on oma mallinsa (pyöreä tai vasemmalle
+// osoittava nuoli), jonka väri tulee instanssista; LAMP_Z: punaisen, keltaisen ja vihreän korkeus (m).
 const LAMP_Z = [3.0, 2.7, 2.4];
-function signalHead() {
-  const s = new Shape(), black = col("#16181a"), off = col("#2c2e30");
-  s.box(-0.06, 0.06, -0.06, 0.06, 0, 3.3, col("#3a3d40"));
-  s.box(-0.33, 0.33, 0.06, 0.09, 2.08, 3.32, col("#e8b400"));
-  s.box(-0.29, 0.29, 0.09, 0.11, 2.12, 3.28, black);
-  s.box(-0.19, 0.19, 0.11, 0.33, 2.17, 3.23, black);
-  for (const z of LAMP_Z) s.cyl("y", 0, 0.34, z, 0.11, 0.03, off);
+function signalHead(dx = 0, arm = false) {
+  const s = new Shape(), black = col("#16181a"), off = col("#2c2e30"), steel = col("#3a3d40");
+  if (arm) s.box(0.06, dx - 0.33, -0.03, 0.03, 2.67, 2.73, steel);
+  else s.box(-0.06, 0.06, -0.06, 0.06, 0, 3.3, steel);
+  s.box(dx - 0.33, dx + 0.33, 0.06, 0.09, 2.08, 3.32, col("#e8b400"));
+  s.box(dx - 0.29, dx + 0.29, 0.09, 0.11, 2.12, 3.28, black);
+  s.box(dx - 0.19, dx + 0.19, 0.11, 0.33, 2.17, 3.23, black);
+  for (const z of LAMP_Z) s.cyl("y", dx, 0.34, z, 0.11, 0.03, off);
   return s.geometry();
 }
 
@@ -2536,9 +2538,9 @@ const material = new THREE.MeshLambertMaterial({ vertexColors: true });
 const LIGHT_COLORS = ["#35e05a", "#ffc61a", "#ff3b30"].map(col); // vihreä, keltainen, punainen
 // Opastimet ovat todellista hieman suurempia (SIGNAL_SCALE), jotta ne erottuvat kartalla. Tolppa on
 // aineiston mukaan ajoradan reunan ulkopuolella, tai SIGNAL_SIDE m oikeanpuoleisimman kaistan reunasta,
-// jos reunaa ei löytynyt. Nuoliopastimen tolppa on SIGNAL_PAIR m oikean tolpan takana ajoradan reunalla,
-// jos vasemmalla ei ole koroketta. Hehku on GLOW_PX kuvapistettä.
-const SIGNAL_SCALE = 1.5, SIGNAL_SIDE = 0.8, SIGNAL_PAIR = 1.2, GLOW_PX = 12;
+// jos reunaa ei löytynyt. Jos vasemmalla ei ole koroketta, nuoliopastin on oikean tolpan varressa
+// SIGNAL_ARM m pääopastimen vieressä ajoradan puolella. Hehku on GLOW_PX kuvapistettä.
+const SIGNAL_SCALE = 1.5, SIGNAL_SIDE = 0.8, SIGNAL_ARM = 0.75, GLOW_PX = 12;
 
 function instanced(geometry, cap, colored, mat = material) {
   const mesh = new THREE.InstancedMesh(geometry, mat, cap);
@@ -2566,7 +2568,7 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
   };
   const lampMaterial = new THREE.MeshBasicMaterial({ vertexColors: true });
   const signals = {
-    head: instanced(signalHead(), CAPS.signal, false),
+    head: instanced(signalHead(), CAPS.signal, false), side: instanced(signalHead(SIGNAL_ARM, true), CAPS.signal, false),
     lamp: instanced(lampRound(), CAPS.signal, true, lampMaterial), arrow: instanced(lampArrow(), CAPS.signal, true, lampMaterial),
   };
   const glowPos = new Float32Array(CAPS.signal * 3), glowCol = new Float32Array(CAPS.signal * 3);
@@ -2845,7 +2847,8 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
 
   // Liikennevalot: opastin pysäytysviivan kohdalla ajoradan oikean reunan ulkopuolella ja, jos risteysalueen
   // läpi vasemmalle kääntyvillä on oma vaihe, nuoliopastin vasemmalla korokkeella tai oikean opastimen
-  // takana. Palava lamppu ja sen hehku valon tilan mukaan (keltainen YELLOW s vihreän jälkeen).
+  // tolpan varressa sen vieressä. Palava lamppu ja sen hehku valon tilan mukaan (keltainen YELLOW s
+  // vihreän jälkeen).
   function drawSignals(ctx) {
     for (const mesh of Object.values(signals)) mesh.count = 0;
     const c0 = map.getCenter(), cx = (c0.lng - ORIGIN_LON) * M_LON, cy = (c0.lat - ORIGIN_LAT) * M_LAT, t = SIM_EPOCH + simTime;
@@ -2860,17 +2863,20 @@ export async function createTrafficModel(map, { url, visible: startVisible = tru
         const lefts = sig.lefts.size > 0 && G.win.l[sig.axis][sig.side] != null;
         const right = sig.right ?? laneLat(L, 0) + L.w / 2 + SIGNAL_SIDE;
         for (let h = 0; h < (lefts ? 2 : 1); h++) {
-          const island = h && sig.left != null; // nuoliopastin korokkeella, muuten oikean tolpan takana
-          posOn(L, h && !island ? sig.s - SIGNAL_PAIR : sig.s, island ? sig.left : right, tmp);
+          // Nuoliopastin korokkeella omassa tolpassaan tai oikean tolpan varressa (arm).
+          const island = h === 1 && sig.left != null, arm = h === 1 && !island;
+          posOn(L, sig.s, island ? sig.left : right, tmp);
           if ((tmp[0] - cx) ** 2 + (tmp[1] - cy) ** 2 > RADIUS * RADIUS) continue;
           const lat = latOf(tmp[1]), k = ctx.cosC / Math.cos(lat * D2R), ks = k * SIGNAL_SCALE;
           const wx = (mercX(lonOf(tmp[0])) - ctx.cmx) / ctx.sc, wy = -(mercY(lat) - ctx.cmy) / ctx.sc, wz = (z - ctx.centerElev + LIFT) * k;
           const state = lightAt(sig, t, h === 1), lz = wz + LAMP_Z[2 - state] * ks, color = LIGHT_COLORS[state];
-          put(signals.head, null, wx, wy, wz, yaw, 0, ks);
-          put(h ? signals.arrow : signals.lamp, color, wx, wy, lz, yaw, 0, ks);
+          // Varren kotelo on SIGNAL_ARM ajoradan puolella (mallin +x).
+          const ax = arm ? Math.cos(yaw) * SIGNAL_ARM * ks : 0, ay = arm ? Math.sin(yaw) * SIGNAL_ARM * ks : 0;
+          put(arm ? signals.side : signals.head, null, wx, wy, wz, yaw, 0, ks);
+          put(h ? signals.arrow : signals.lamp, color, wx + ax, wy + ay, lz, yaw, 0, ks);
           if (n < CAPS.signal) {
-            glowPos[3 * n] = wx + fx * 0.4 * ks;
-            glowPos[3 * n + 1] = wy + fy * 0.4 * ks;
+            glowPos[3 * n] = wx + ax + fx * 0.4 * ks;
+            glowPos[3 * n + 1] = wy + ay + fy * 0.4 * ks;
             glowPos[3 * n + 2] = lz;
             glowCol[3 * n] = color.r;
             glowCol[3 * n + 1] = color.g;

@@ -811,8 +811,11 @@ liikennettä on nyt tavalliseen verrattuna.
   on pysäytysviivan kohdalla ajoradan reunan ulkopuolella (jalkakäytävällä, nurmella tai
   korokkeella; reunan puuttuessa 0,8 m kaistan reunasta) ja palava lamppu valon tilan mukaan
   punainen, keltainen tai vihreä. Jos risteysalueen läpi vasemmalle kääntyvillä on oma vaihe,
-  nuoliopastin on vasemmalla korokkeella tai, jos koroketta ei ole, 1,2 m oikean opastimen takana.
-  Palavan lampun hehku (12 kuvapistettä) näyttää valon tilan kauempaakin. Ajoradalla seisovia
+  nuoliopastin on vasemmalla korokkeella omassa tolpassaan tai, jos koroketta ei ole, oikean opastimen
+  tolpassa sen vieressä ajoradan puolella lyhyen varren varassa (aiemmin omassa tolpassaan 1,2 m
+  oikean opastimen takana, jolloin opastimet näyttivät kahdelta peräkkäiseltä valolta: alle 4 m:n
+  päässä toisistaan seisovia tolppapareja oli 193, nyt 3, ja ne ovat kahden erkanevan ajoradan omia
+  OSM-valoja samassa kohdassa). Palavan lampun hehku (12 kuvapistettä) näyttää valon tilan kauempaakin. Ajoradalla seisovia
   tolppia (päällysteellä yli 1,5 m kantakartan reunaviivasta) oli aiemmin 174 pääopastinta 714:stä
   ja 30 nuoliopastinta 245:stä (osa risteyksen keskellä ja 20 mallin kaistalla); nyt niitä on 8
   pääopastinta 671:stä (laajoja päällystettyjä alueita, joilla aineistossa ei ole ajoradan reunaa)
