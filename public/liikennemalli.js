@@ -229,7 +229,7 @@ function loadNetwork(d) {
       i, kind, lanes, o0: o0 / 10, w: w / 10, limit, vmax: limit / 3.6, bridge: !!(flags & 1), tunnel: !!(flags & 2),
       roundabout: !!(flags & 4), kavl: null, heavy: null, junction: null, creditLocal: Math.random(),
       name: name >= 0 ? d.nimet[name] : null, a, b, x, y, s, nx, ny, n, len, box: [x0, y0, x1, y1],
-      next: [], prev: [], nextMap: new Map(), turns: null, signals: [], zip: null, area: false, areaOf: null, lots: null, pair: null,
+      next: [], prev: [], nextMap: new Map(), turns: null, dead: false, deadBox: null, signals: [], zip: null, area: false, areaOf: null, lots: null, pair: null,
       cars: Array.from({ length: lanes }, () => []), target: null, lift: null, heightAt: 0, retryAt: 0,
       flow: 0, typical: 0, ratio: 1, speed: (limit / 3.6) * FREE, near: [], dirTo: null,
       inflow: 0, feedLanes: null, credit: Math.random(), lamV: null, lamW: 0,
@@ -393,6 +393,32 @@ function loadNetwork(d) {
     L.lots?.sort((p, q) => p[0] - q[0]);
     L.pair = ends.get(`${L.b},${L.a}`) ?? null;
   }
+  // Umpikuja: ajoradalta pääsee eteenpäin vain umpikujiin kääntymättä takaisin vastakkaiselle ajoradalle
+  // (myös verkon reuna).
+  for (const L of links) L.dead = !L.next.some((N) => N !== L.pair);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const L of links) {
+      if (!L.dead && L.next.every((N) => N === L.pair || N.dead)) {
+        L.dead = true;
+        changed = true;
+      }
+    }
+  }
+  // Umpikujahaaran ulottuvuus (deadBox): ajoradat, joille siitä pääsee (verkon reunalla haara voi jatkua
+  // näkyvän alueen ulkopuolelle, jossa auto poistuu).
+  const branch = (L) => {
+    if (!L.deadBox) {
+      L.deadBox = L.box.slice();
+      for (const N of L.next) {
+        if (N === L.pair || !N.dead) continue;
+        const b = branch(N);
+        L.deadBox = [Math.min(L.deadBox[0], b[0]), Math.min(L.deadBox[1], b[1]), Math.max(L.deadBox[2], b[2]), Math.max(L.deadBox[3], b[3])];
+      }
+    }
+    return L.deadBox;
+  };
+  for (const L of links) if (L.dead) branch(L);
 }
 
 // Bussien mittauksia varten: ajoradan suorin jatke kumpaankin suuntaan (enintään BUS_TURN asteen
@@ -1611,6 +1637,7 @@ const RESERVED = { reserved: true }; // ruutu varattu tulevalle autolle
 let lots = [], movers = [], viewRef = null;
 const viewPos = [0, 0];
 const inView = (x, y) => !!viewRef && (x - viewRef[0]) ** 2 + (y - viewRef[1]) ** 2 < VIEW * VIEW;
+const boxInView = ([x0, y0, x1, y1]) => inView(x0, y0) && inView(x0, y1) && inView(x1, y0) && inView(x1, y1);
 const carInView = (c) => { posOn(c.link, c.s, laneLat(c.link, c.lane), viewPos); return inView(viewPos[0], viewPos[1]); };
 const slotPose = (lot, k) => [lot.slots[3 * k], lot.slots[3 * k + 1], Math.sin(lot.slots[3 * k + 2]), Math.cos(lot.slots[3 * k + 2])];
 
@@ -1790,7 +1817,10 @@ function unparkFor(L, s) {
       }
     }
     if (best) {
-      startUnpark(best[3], best[4], best[1], best[2]);
+      // Umpikujaan päin lähtevä kääntyisi sen päässä: lähdetään alueen muulle kytketylle ajoradalle.
+      const [, A, js, lot, slot] = best, alt = A.dead ? lot.joins.find(([J]) => !J.dead && domain.has(J)) : null;
+      if (alt) startUnpark(lot, slot, alt[0], alt[1]);
+      else startUnpark(lot, slot, A, js);
       return true;
     }
     const next = [];
@@ -1895,8 +1925,18 @@ function extendRoute(c) {
   while (ahead < ROUTE_AHEAD) {
     // Ei paluuta reitillä olleelle ajoradalle eikä U-käännöstä lyhyiden ajoratojen kautta (erillisten
     // ajoratojen risteyksessä kaksi vasenta käännöstä): liittymän sisäinen kierto lukitsisi liittymän.
-    const all = L.next.filter((N) => L.nextMap.get(N).some((j) => j >= 0)), ok = all.filter((N) => !uTurn(c, N));
-    const cand = ok.length ? ok : all;
+    // Ajorata, jolta pääsee vain kääntymään takaisin (esim. erillisten ajoratojen välinen yhdyskatu), on
+    // U-käännös, ja liikenneympyrästä poistutaan viimeistään kolmen neljänneksen kierroksen jälkeen.
+    // Viimeisen REVISIT s aikana ajetulle ajoradalle (korttelin kierto) ja kokonaan näkyvän alueen
+    // sisällä olevaan umpikujaan ajetaan vain, jos muuta vaihtoehtoa ei ole tai (henkilö- ja
+    // pakettiauto) umpikujassa voi pysäköidä; kääntöpaikan silmukkaa ennemmin palataan takaisin
+    // tulosuuntaan.
+    const all = L.next.filter((N) => L.nextMap.get(N).some((j) => j >= 0));
+    const ok = all.filter((N) => !uTurn(c, N) && !leadsBack(c, N) && !(N.roundabout && ringTurn(c, N) > RING_MAX));
+    const recent = (N) => c.seen?.get(N) > simTime - REVISIT, fresh = ok.filter((N) => !recent(N));
+    const park = (N) => c.type <= 1 && N.lots?.some(([, lot]) => lot.filled && lot.cars.includes(null));
+    const open = fresh.filter((N) => !N.dead || !boxInView(N.deadBox) || park(N)), back = all.filter((N) => !recent(N));
+    const cand = open.length ? open : fresh.length ? fresh : back.length ? back : ok.length ? ok : all;
     const exit = nodeOpen[L.b] && !c.stay ? Math.max(0, nodeIn[L.b] - nodeOut[L.b]) : 0;
     const N = cand.length ? pickWeighted([...cand, null], [...cand.map((n) => Math.max(n.flow, 1)), cand.length ? exit : 1]) : null;
     if (!N) { c.routeEnd = true; break; }
@@ -1908,6 +1948,39 @@ function extendRoute(c) {
 }
 
 const U_TURN = 80; // m: näin lyhyen matkan sisällä vastakkaiseen suuntaan kääntyminen on U-käännös
+const REVISIT = 120; // s: näin äskettäin ajetulle ajoradalle ei palata, jos muuta vaihtoehtoa on
+const RING_MAX = 1.5 * Math.PI; // rad: liikenneympyrässä käännytään enintään näin paljon ennen poistumista
+
+// Reitin jatko ajoradalle N johtaa vain U-käännökseen: jokainen N:n jatko kääntyy takaisin. Umpikuja
+// (dead) ei ole tällainen: näkyvän alueen ulkopuolella auto poistuu sen päässä.
+function leadsBack(c, N) {
+  if (N.dead) return false;
+  c.route.push(N);
+  const back = N.next.every((M) => uTurn(c, M));
+  c.route.pop();
+  return back;
+}
+
+// Liikenneympyrässä jo käännytty kulma (rad), jos reitti jatkuu ajoradalle N: suunnanmuutos ympyrän
+// peräkkäisten ajoratojen alusta N:n loppuun.
+function ringTurn(c, N) {
+  const chain = [N];
+  for (let r = c.route.length - 1; r >= 0 && c.route[r].roundabout; r--) chain.unshift(c.route[r]);
+  if (chain.length === c.route.length + 1 && c.link.roundabout) {
+    chain.unshift(c.link);
+    const trail = c.trail ?? [];
+    for (let t = 0; t < trail.length && trail[t].link.roundabout; t++) chain.unshift(trail[t].link);
+  }
+  let turn = 0, [px, py] = tangentAt(chain[0], 0);
+  for (const X of chain) {
+    for (const s of [0, X.len]) {
+      const [tx, ty] = tangentAt(X, s);
+      turn += Math.atan2(px * ty - py * tx, px * tx + py * ty);
+      [px, py] = [tx, ty];
+    }
+  }
+  return Math.abs(turn);
+}
 
 function uTurn(c, N) {
   if (N === c.link || c.route.includes(N)) return true;
@@ -2022,7 +2095,7 @@ function newCar(L, lane, s, v, look = vehicleLook(L)) {
     fac: rand(0.93, 1.09), vmax: T.vmax, color: look.color, box: look.box,
     link: L, lane, s, v, acc: 0, route: [], routeEnd: false, valid: null, lcFrom: 0, lcT: 1, lcCool: 0, wants: -1, seek: 0, yieldTo: null,
     go: null, held: false, passing: null, park: null, stay: false,
-    trail: [], entry: null, path: null, checkAt: simTime + Math.random() * LC_CHECK, scr: null, scrAt: 0,
+    trail: [], entry: null, path: null, seen: new Map([[L, simTime]]), checkAt: simTime + Math.random() * LC_CHECK, scr: null, scrAt: 0,
   };
   extendRoute(c);
   return c;
@@ -2460,6 +2533,8 @@ function crossOver(c) {
   c.link = N;
   c.lane = j;
   c.route.shift();
+  c.seen.set(N, simTime);
+  if (c.seen.size > 40) for (const [X, t] of c.seen) if (t < simTime - REVISIT) c.seen.delete(X);
   c.wants = -1;
   c.seek = 0;
   extendRoute(c);

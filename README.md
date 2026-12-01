@@ -792,8 +792,17 @@ liikennettä on nyt tavalliseen verrattuna.
 - **Näkymässä autot eivät katoa:** näkyvällä alueella (1,15 km keskipisteestä) reittinsä päättävä
   henkilö- tai pakettiauto pysäköi reitin varrella (enintään 300 m) olevan pysäköintialueen vapaaseen
   ruutuun, ja muiden reitti jatkuu katuverkkoon poistumatta, kunnes ne ovat alueen ulkopuolella.
-  Umpikujan päässä auto kääntyy takaisin vastakkaiselle ajoradalle. Jos kaista ei jatku reitille,
-  reitti vaihdetaan suunnalle, johon kaista jatkuu, ja jumiin jäänyt saa uuden reitin. Pihoista ja
+  Umpikujan päässä auto kääntyy takaisin vastakkaiselle ajoradalle. Reittiä valitessaan auto ei palaa
+  kahden minuutin sisällä ajamalleen ajoradalle (korttelin kierto), ei aja kokonaan näkyvän alueen
+  sisällä olevaan umpikujaan, ellei siellä ole vapaata pysäköintiruutua, ei käänny piilotetusti takaisin
+  (ajorata, jolta pääsee vain vastakkaiseen suuntaan, esim. erillisten ajoratojen välinen yhdyskatu)
+  eikä kierrä liikenneympyrää yli kolmea neljännestä, jos muuta vaihtoehtoa on; kääntöpaikan silmukkaa
+  ennemmin palataan tulosuuntaan, ja pysäköinnistä umpikujaan päin lähtevä lähtee alueen muulle
+  kytketylle ajoradalle. Näkyvällä alueella U-käännöksiä oli aiemmin 13–17 minuutissa (näistä 5–12
+  jonossa samassa umpikujassa) ja saman ajoradan alle kahdessa minuutissa uudelleen ajaneita 3–13
+  minuutissa (Tapiola, Sinikallio, Matinkylä); nyt U-käännöksiä on 2–4 ja uudelleenajoja 0–3. Jos
+  kaista ei jatku reitille, reitti vaihdetaan suunnalle, johon kaista jatkuu, ja jumiin jäänyt saa
+  uuden reitin. Pihoista ja
   katuverkosta näkyvälle alueelle tulevat lähtevät lähimmältä pysäköintialueelta, jolla on autoja
   (enintään 300 m), eivätkä ilmesty tyhjästä. Pysäköintialue täytetään osittain (30–70 %), kun se tulee
   simuloitavalle alueelle. Ruutuun ajetaan ajoradalta käyrää pitkin ruudun eteen ja siitä suoraan,
