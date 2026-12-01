@@ -30,19 +30,21 @@ const REGION = [[22.9, 59.4], [26.6, 61.0]]; // kartan rajat (maxBounds) ja reun
 const GRID = 1000, GRID_E = 0, GRID_N = 0; // m: tutkan ruudun koko ja ruutujen reunat (mod GRID) TM35FIN:ssä
 const STEP = 500; // m: verkon väli
 const LIFT = 60; // m maanpinnan yläpuolella
-const OPACITY = [0.2, 0.35]; // pinnan peittävyys heikoimmassa ja voimakkaimmassa sateessa
+const OPACITY = [0.2, 0.35]; // pinnan peittävyys heikoimmassa (DRIZZLE) ja voimakkaimmassa sateessa
 const DROP_OPACITY = 0.9; // pisaran peittävyys
 // Voimakkuus (mm/h) välille 0…1 logaritmisesti: tekstuurissa ja väriskaalassa.
-const MM_MIN = 0.07, MM_MAX = 80;
+const MM_MIN = 0.01, MM_MAX = 80;
 const level = (mm) => Math.min(1, Math.max(0, Math.log(mm / MM_MIN) / Math.log(MM_MAX / MM_MIN)));
 // Ilmatieteen laitoksen väriskaala (radar_finland_cappi_rate, GetLegendGraphic JSON): [mm/h, väri].
 // Väri liukuu arvojen välillä. Skaala haetaan palvelusta; tämä on varalla.
 const FMI_RAMP = [[0.01, "#E5D3F7"], [0.05, "#CDBFF4"], [0.1, "#B1AFF2"], [0.5, "#97A6F0"], [1, "#82ACEF"],
   [2.5, "#6CBCEE"], [5, "#56D4ED"], [7.5, "#5BEDD2"], [10, "#D6ED40"], [15, "#E8D318"], [20, "#DCAF0D"],
   [25, "#C9880A"], [30, "#B66507"], [40, "#A24605"], [65, "#8D2C03"], [100, "#781501"]];
-// Heikoin näytettävä sade (mm/h): tutka näyttää jo 0,01 mm/h, mutta niin heikko tihku peittäisi
-// suuren osan kartasta haalealla värillä.
-const RAIN_MIN = 0.07;
+// Heikoin näytettävä sade (mm/h): tutka näyttää sateen 0,01 mm/h:sta (heikompi on kuvassa osittain
+// läpinäkyvä). Alle DRIZZLE on tihkua: pinta on haaleampi (peittävyys DRIZZLE_OPACITY:stä OPACITY[0]:aan)
+// ja pisaroita on harvemmassa, jottei laaja tihkualue peitä karttaa. Tihkuruutu, jonka naapureista
+// alle DRIZZLE_NEAR:ssa sataa, jätetään pois (yksittäiset heikot kaiut ovat usein tutkan kohinaa).
+const RAIN_MIN = 0.01, DRIZZLE = 0.1, DRIZZLE_OPACITY = 0.14, DRIZZLE_NEAR = 2;
 // Pisarat: solun koko näytöllä (px) kameran kohdalla, ajelehtiminen silloin, kun sateen liikettä ei
 // tiedetä (px/s ja suunta), ja kuvion jakso (m), jonka monikertoina solut ja siirtymä pysyvät paikallaan.
 const GRAIN_PX = 7, DRIFT_PX = 7, DRIFT_DIR = [Math.cos(-20 * Math.PI / 180), Math.sin(-20 * Math.PI / 180)], PERIOD = 8192;
@@ -52,7 +54,7 @@ const ANIMATE_ZOOM = 9; // tätä kauempaa pisaroita ei näy, joten karttaa ei p
 // Lukemat: väli näytöllä (px, tutkan ruudukon kahden potenssin monikertoina), tekstirivin korkeus
 // (px; teksti on noin 60 % rivistä), kaukaisin zoomaus ja enimmäismäärä.
 const LABEL_PX = 280, LABEL_ROW_PX = 30, LABEL_MINZOOM = 8.5, LABEL_CAP = 600;
-const LABEL_VALUES = [0.1, 0.2, 0.3, 0.5, 0.7, 1, 1.5, 2, 3, 4, 5, 7, 10, 15, 20, 30, 50, 70, 100];
+const LABEL_VALUES = [0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 1, 1.5, 2, 3, 4, 5, 7, 10, 15, 20, 30, 50, 70, 100];
 const EDGE = 0.3; // reuna pehmennetyn peittävyyden kohdassa (0…1); pienempi = alueet hieman suurempia
 const DEM_ZOOM = 7; // noin 300 m kuvapiste
 const EDGE_FADE = 10; // verkon väliä: alueen reuna häivytetään, jottei sade katkea suoraan viivaan
@@ -169,16 +171,21 @@ const FRAGMENT = `
     if (cover <= 0.0) discard;
     float t = clamp((c.r / max(c.a, 1e-3) * 255.0 - 1.0) / 254.0, 0.0, 1.0);
     vec3 col = texture2D(uPalette, vec2(t, 0.5)).rgb;
+    // Tihkussa (drizzle < 1, alle DRIZZLE) pinta on haaleampi ja pisaroita harvemmassa; sateessa (rain)
+    // peittävyys ja pisaroiden tiheys kasvavat voimakkuuden mukaan.
+    float drizzle = clamp(t / ${level(DRIZZLE).toFixed(4)}, 0.0, 1.0);
+    float rain = clamp((t - ${level(DRIZZLE).toFixed(4)}) / ${(1 - level(DRIZZLE)).toFixed(4)}, 0.0, 1.0);
     // Pisarat kahdella koolla, joiden välillä liu'utaan zoomauksen mukaan (uGrainMix); yleensä
     // käytössä on vain toinen.
-    float mpp = max(fwidth(vM.x), fwidth(vM.y)), density = 0.3 + 0.55 * t;
+    float mpp = max(fwidth(vM.x), fwidth(vM.y)), density = mix(0.15, 0.3, drizzle) + 0.55 * rain;
     vec2 m = vM + uDrift;
     float g2 = 2.0 * uGrain, grain;
     if (uGrainMix <= 0.0) grain = drops(m, uGrain, density, mpp / uGrain);
     else if (uGrainMix >= 1.0) grain = drops(m, g2, density, mpp / g2);
     else grain = mix(drops(m, uGrain, density, mpp / uGrain), drops(m, g2, density, mpp / g2), uGrainMix);
     // Pisara on sateen värinen mutta lähes peittävä, joten se erottuu läpikuultavasta pinnasta.
-    float alpha = cover * mix(mix(uOpacity.x, uOpacity.y, t), ${DROP_OPACITY.toFixed(2)}, grain);
+    float surface = mix(mix(${DRIZZLE_OPACITY.toFixed(2)}, uOpacity.x, drizzle), uOpacity.y, rain);
+    float alpha = cover * mix(surface, ${DROP_OPACITY.toFixed(2)}, grain);
     gl_FragColor = vec4(col, alpha);
   }`;
 
@@ -309,6 +316,18 @@ function nearestValue(mm) {
     if (Math.abs(Math.log(mm / LABEL_VALUES[i])) < Math.abs(Math.log(mm / LABEL_VALUES[best]))) best = i;
   }
   return best;
+}
+
+// Ruudun p naapureista (8) ne, joissa sataa vähintään RAIN_MIN (kuva w × h ruutua).
+function wetNeighbours(a, p, w, h) {
+  const x = p % w, y = (p - x) / w;
+  let n = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if ((dx || dy) && x + dx >= 0 && y + dy >= 0 && x + dx < w && y + dy < h && a[p + dy * w + dx] >= RAIN_MIN) n++;
+    }
+  }
+  return n;
 }
 
 async function decode(url) {
@@ -627,11 +646,13 @@ export function createRadar(map, { layer, visible = true, attribution }) {
     });
     const [img] = await Promise.all([decode(`${FMI_WMS}?${params}`), rampReady]);
     const src = img.data, n = area.w * area.h, values = new Float32Array(n), match = new Float32Array(n), tex = new Uint8Array(4 * n);
+    // Osittain läpinäkyvät kuvapisteet ovat alle 0,01 mm/h.
+    const raw = new Float32Array(n);
+    for (let p = 0, i = 0; p < n; p++, i += 4) raw[p] = src[i + 3] === 255 ? decodeColor(src[i], src[i + 1], src[i + 2]) : 0;
     let rainCells = 0;
     for (let p = 0, i = 0; p < n; p++, i += 4) {
-      // Osittain läpinäkyvät kuvapisteet ovat alle 0,01 mm/h.
-      const raw = src[i + 3] === 255 ? decodeColor(src[i], src[i + 1], src[i + 2]) : 0;
-      const rain = raw >= RAIN_MIN, mm = rain ? raw : 0, lv = level(mm);
+      const lone = raw[p] < DRIZZLE && wetNeighbours(raw, p, area.w, area.h) < DRIZZLE_NEAR;
+      const rain = raw[p] >= RAIN_MIN && !lone, mm = rain ? raw[p] : 0, lv = level(mm);
       values[p] = mm;
       match[p] = rain ? 0.4 + 0.6 * lv : 0;
       tex[i] = rain ? 1 + Math.round(254 * lv) : 0;

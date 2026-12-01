@@ -36,13 +36,17 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
   pelillinen maasto kattoi koko Espoon.
 - Sadetutka (Ilmatieteen laitos) näyttää sateen voimakkuuden (mm/h) pyöreäreunaisina alueina
   läpikuultavana värikerroksena 60 m maanpinnan yläpuolella (`public/sadetutka.js`). Pinnan peittävyys
-  on heikossa sateessa 20 % ja kasvaa voimakkaassa 35 %:iin.
+  on heikossa sateessa (0,1 mm/h) 20 % ja kasvaa voimakkaassa 35 %:iin. Tihku (0,01–0,1 mm/h) on
+  vaaleansininen ja haaleampi (14–20 %), ja sen pisaroita on harvemmassa, joten pieni sadevihma näkyy
+  mutta laaja tihkualue ei peitä karttaa.
   Tutkakuva on Ilmatieteen laitoksen usean tutkan yhdistelmä (`radar_finland_cappi_rate`, CAPPI
   600 m:n korkeudella), 1 km:n ruudukko TM35FIN-koordinaatistossa; se haetaan WMS:stä kerran koko
   kartan alueelta niin, että yksi kuvapiste on yksi tutkan ruutu. Aiemmin käytetty taso
-  `suomi_rr_eureffin` (500 m) lakkasi päivittymästä 30.11.2026. Tutka näyttää sateen jo
-  0,01 mm/h:sta, mutta alle 0,07 mm/h:n tihku jätetään pois, jottei se peitä suurta osaa kartasta
-  haalealla värillä (osittain läpinäkyvät kuvapisteet ovat alle 0,01 mm/h). Kuvan värit muunnetaan takaisin sateen
+  `suomi_rr_eureffin` (500 m) lakkasi päivittymästä 30.11.2026. Tutka näyttää sateen 0,01 mm/h:sta
+  (osittain läpinäkyvät kuvapisteet ovat alle 0,01 mm/h), ja kartalla näkyy kaikki se. Tihkuruutu,
+  jonka naapureista alle kahdessa sataa, jätetään pois, koska yksittäiset heikot kaiut ovat usein
+  tutkan kohinaa. Aiemmin alle 0,07 mm/h:n tihku jätettiin kokonaan pois, jolloin esim. 1.12.2026
+  illan sadevihma (0,01–0,04 mm/h puolessa Espoon ruuduista) ei näkynyt lainkaan. Kuvan värit muunnetaan takaisin sateen
   voimakkuudeksi Ilmatieteen laitoksen väriskaalalla (haetaan selitteen JSON-muodosta; väri liukuu
   skaalan arvojen välillä, joten lähin kohta skaalalla antaa voimakkuuden), ja voimakkuus väritetään
   omalla skaalalla sinisestä violetin ja purppuran kautta tummanpunaiseen (`RADAR_STOPS`), jotta sade

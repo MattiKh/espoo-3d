@@ -152,10 +152,10 @@ export const COUNTER_CLASSES = [
 // (oma kaupunkinsa Espoon sisällä) on läpikuultavasti tummennettu (build_data.py, build_kuntarajat).
 export const KUNTARAJAT = "data/kuntarajat.geojson";
 
-// Sadetutkan väriskaala ja selite sateen voimakkuuden (mm/h) mukaan: sinisestä violetin ja
-// purppuran kautta tummanpunaiseen, jotta sade erottuu vihreästä maastosta (sadetutka.js).
+// Sadetutkan väriskaala ja selite sateen voimakkuuden (mm/h) mukaan: tihkun vaaleansinisestä
+// violetin ja purppuran kautta tummanpunaiseen, jotta sade erottuu vihreästä maastosta (sadetutka.js).
 export const RADAR_STOPS = [
-  [0.1, "#6aaeff"], [0.3, "#3f86f5"], [0.9, "#3552e0"], [2.2, "#6a3fd8"],
+  [0.01, "#b5d6ff"], [0.1, "#6aaeff"], [0.3, "#3f86f5"], [0.9, "#3552e0"], [2.2, "#6a3fd8"],
   [4, "#a23ccf"], [10, "#d63794"], [25, "#cf1d3a"], [50, "#780a1e"],
 ];
 
