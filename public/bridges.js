@@ -91,12 +91,36 @@ export async function liftedTileUrl(z, x, y, v) {
 // 3D-siltojen kannet (pelimaasto.js): funktio (lon, lat) → [{ z: kannen korkeus (m), k: tie | kevyt | raide,
 // u: kannen suunta lähimmässä kohdassa (yksikkövektori itään ja pohjoiseen) }]
 // ladatuista siltaruuduista. Sillan kohdalla korkeusmallin jänne on auki, joten ajoneuvo pidetään
-// kannella näiden mukaan (transit.js).
-let gameDecks = () => [];
-export function setGameDecks(fn) {
+// kannella näiden mukaan (transit.js). pending(lon, lat, out): lataamattomien siltaruutujen avaimet
+// (pendingAt); ennen pelimaastoa kaikki kannet ovat lataamatta.
+let gameDecks = () => [], gameDecksPending = (lon, lat, out) => out.add("kannet");
+export function setGameDecks(fn, pending) {
   gameDecks = fn;
+  gameDecksPending = pending;
 }
 export const gameDecksAt = (lon, lat) => gameDecks(lon, lat);
+
+// Siltojen aineisto latautuu vähitellen: kuuntelijoille ilmoitetaan latautuneen aineiston avain
+// (pendingAt), jotta sitä odottaneet korkeudet lasketaan heti uudelleen (liikennemalli.js).
+const loadListeners = [];
+export function onSurfaceLoad(fn) {
+  loadListeners.push(fn);
+}
+export function surfaceLoaded(key) {
+  for (const fn of loadListeners) fn(key);
+}
+
+// Pisteen siltojen aineisto, jota ei ole vielä ladattu: avaimet joukkoon out (sama avain tulee
+// latautuessa onSurfaceLoad-kuuntelijoille). Nostetun ruudun maa (lataus aloitetaan) ja 3D-siltojen kannet.
+export function pendingAt(lon, lat, out) {
+  const n = 2 ** RAW_ZOOM, x = Math.floor(mercX(lon) * n), y = Math.floor(mercY(lat) * n);
+  if (lifted.has(`${RAW_ZOOM}/${x}/${y}`) && !rawTiles.get(`${x}/${y}`)) {
+    loadRaw(x, y);
+    out.add(`maa/${x}/${y}`);
+  }
+  gameDecksPending(lon, lat, out);
+  return out;
+}
 
 // Alkuperäinen maanpinta nostetuissa pikseleissä (muualla musta): avain x/y → { W, idx, raw },
 // idx: nostettujen pikselien indeksit järjestyksessä, raw: niiden maanpinnan korkeus.
@@ -120,7 +144,9 @@ function loadRaw(x, y) {
           raw.push(px[o] * 256 + px[o + 1] + px[o + 2] / 256 - 32768);
         }
       }
-      if (rawTiles.has(key)) rawTiles.set(key, { W, H, idx: Int32Array.from(idx), raw: Float32Array.from(raw) });
+      if (!rawTiles.has(key)) return;
+      rawTiles.set(key, { W, H, idx: Int32Array.from(idx), raw: Float32Array.from(raw) });
+      surfaceLoaded(`maa/${key}`);
     })
     .catch((err) => {
       rawTiles.delete(key);

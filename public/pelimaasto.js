@@ -10,7 +10,7 @@
 // (transit.js): lehtipuilla pyöreä latvus, havupuilla kartio. Puut ovat maaston raskain osa
 // (korkeuskyselyt ja kymmenet tuhannet ilmentymät), joten ne voi ottaa paneelista pois.
 import * as THREE from "https://unpkg.com/three@0.169.0/build/three.module.min.js";
-import { setGameDecks } from "./bridges.js";
+import { setGameDecks, surfaceLoaded } from "./bridges.js";
 
 const D2R = Math.PI / 180, EARTH_CIRC = 40075016.686;
 const TREE_MINZOOM = 15;
@@ -403,7 +403,8 @@ export async function createGameTerrain(map, { base, version }) {
   group.matrixAutoUpdate = false;
   root.add(group, bridges);
   // Siltaruudut: "x/y" → { x, y, ref, list (ladattu data), want (full | deck | null), full, deck (mallit) }.
-  let bridgeZoom = 14, bridgeCheck = 0;
+  // indexed: luettelon ruudut "x/y" (null, kunnes luettelo on ladattu).
+  let bridgeZoom = 14, bridgeCheck = 0, indexed = null;
   const bridgeIndex = [], chunks = new Map();
   let bridgeEdits = new Map(); // siltakorjaukset tunnuksittain (editedBridge)
   const editsReady = fetch(`${base}data/siltakorjaukset.json`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null))
@@ -419,6 +420,8 @@ export async function createGameTerrain(map, { base, version }) {
     .then(({ taso = 14, ruudut }) => {
       bridgeZoom = taso;
       for (let i = 0; i < ruudut.length; i += 2) bridgeIndex.push([ruudut[i], ruudut[i + 1]]);
+      indexed = new Set(bridgeIndex.map(([x, y]) => `${x}/${y}`));
+      surfaceLoaded("kannet");
       map.triggerRepaint();
     })
     .catch((err) => console.warn("Siltoja ei saatu ladattua", err));
@@ -535,6 +538,7 @@ export async function createGameTerrain(map, { base, version }) {
             await editsReady;
             chunk.raw = sillat;
             applyEdits(chunk);
+            surfaceLoaded(`kansi/${key}`);
             map.triggerRepaint();
           })
           .catch((err) => console.warn("Siltaruutua ei saatu ladattua", key, err));
@@ -558,6 +562,18 @@ export async function createGameTerrain(map, { base, version }) {
     const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]), m = w + DECK_REACH;
     return { pts, w, k, box: [Math.min(...xs) - m, Math.min(...ys) - m, Math.max(...xs) + m, Math.max(...ys) + m] };
   }
+  // Lataamattomat siltaruudut pisteen ympäriltä (bridges.js pendingAt): kannet haetaan myös naapuriruuduista.
+  const pendingDecks = (lon, lat, out) => {
+    if (!indexed) return out.add("kannet");
+    const n = 2 ** bridgeZoom, cx = Math.floor(mercX(lon) * n), cy = Math.floor(mercY(lat) * n);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const key = `${cx + dx}/${cy + dy}`;
+        if (indexed.has(key) && !chunks.get(key)?.decks) out.add(`kansi/${key}`);
+      }
+    }
+    return out;
+  };
   setGameDecks((lon, lat) => {
     const n = 2 ** bridgeZoom, cx = Math.floor(mercX(lon) * n), cy = Math.floor(mercY(lat) * n), [x, y] = local(lon, lat), out = [];
     for (let dx = -1; dx <= 1; dx++) {
@@ -576,7 +592,7 @@ export async function createGameTerrain(map, { base, version }) {
       }
     }
     return out;
-  });
+  }, pendingDecks);
 
   function dropMesh(c, lod) {
     if (!c[lod]) return;

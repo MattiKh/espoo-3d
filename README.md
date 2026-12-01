@@ -912,8 +912,20 @@ liikennettä on nyt tavalliseen verrattuna.
   korkeusmallin 2,4 m:n ruutu levittää vasemmalle kaistalle noin 0,5 m:n kohoumana). Ladatun
   maastoruudun alueella profiilit ja pysäköityjen autojen korkeudet lasketaan heti uudelleen
   (tarkempi maastomalli latautuu vähitellen, ja zoomaustasolla 16 osa rannan teistä on karkeassa
-  mallissa vedenpinnan tasolla), ja lähellä olevien ajoratojen profiilit lisäksi 8 s:n välein, koska
-  3D-siltojen ruudut latautuvat vähitellen. Auton korkeus seuraa profiilia jousena, jonka
+  mallissa vedenpinnan tasolla), samoin 3D-siltaruudun tai nostetun ruudun alkuperäisen maan
+  latautuessa ne ajoradat, joiden laskennasta se puuttui (`bridges.js` ilmoittaa latautuneen
+  aineiston), ja lähellä olevien ajoratojen profiilit lisäksi 8 s:n välein. Sillan tai kantakartan
+  kansiviivan lähellä olevan ajoradan ensimmäistä profiilia odotetaan, kunnes kohdan siltojen aineisto
+  on ladattu (enintään 3 s), joten autot ilmestyvät suoraan kannelle. Näytetty profiili lähestyy uutta
+  pehmeästi (aikavakio 0,4 s, enintään 3 m/s), ja uuden ajoradan päät alkavat solmun muiden ajoratojen
+  näytetystä korkeudesta, joten liitokset pysyvät yhdessä muutoksenkin aikana. Aiemmin uusi profiili
+  vaihtui kerralla, ja kun karkeasta maastomallista tai ilman 3D-siltoja laskettu profiili korjautui
+  ylöspäin, auto hyppäsi mukana (selaimessa Piispansillalla 7,9 m latauksen jälkeen). Node-mittauksessa
+  (Matinkylä, Leppävaara, Keilaniemi) piirretyn auton korkeus hyppäsi ensimmäisen minuutin aikana yli
+  0,5 m enintään 30 kertaa (suurin 10,5 m), kun maastoruudut latautuivat karkeasta tarkkaan 1–15 s:ssa,
+  siltojen aineisto latautui vasta 5 s:n jälkeen tai kartta kävi kaukana; nyt ei kertaakaan, paitsi
+  20 kuvan sekuntivauhdilla Kehä I:n jyrkässä kohdassa Leppävaarassa (enintään 0,6 m). Auton korkeus
+  seuraa profiilia jousena, jonka
   pystykiihtyvyys on rajattu (1,5 m/s² korostettuna) ja jossa tien nousunopeus on mukana, joten
   mäessä auto pysyy tiessä, mutta laskeva profiilin muutos tai ajoratojen liitos ei näy hyppynä (yli
   10 m:n korjaus tehdään heti); tien alle auto jää enintään 0,1 m, eli tien noustessa se nousee heti
