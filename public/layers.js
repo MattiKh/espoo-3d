@@ -129,9 +129,9 @@ export const LAYERS = [
   { id: "wms_kiinteistot", title: "Kiinteistörajat", wms: "PKSkiinteistokartta" },
   { id: "wms_kantakartta", title: "Kantakartan maastotiedot", wms: "KantakartanMaastotiedot" },
   // Ilmatieteen laitoksen sadetutka: sateen voimakkuus (mm/h), päivittyy viiden minuutin välein.
-  { id: "sadetutka", title: "Sadetutka", radar: "radar_finland_cappi_rate", on: true, legend: "radar" },
+  { id: "sadetutka", title: "Sadetutka", radar: "radar_finland_cappi_rate", on: false, legend: "radar" },
   // Tieliikenteen kelikamerat (kelikamerat.js, Fintraffic / Digitraffic): kuvat aukeavat kameraa klikkaamalla.
-  { id: "kelikamerat", title: "Kelikamerat", cameras: true, on: true, legend: "cameras" },
+  { id: "kelikamerat", title: "Kelikamerat", cameras: true, on: false, legend: "cameras" },
   // Liikennelaskurit (liikennelaskurit.js): autojen määrät ja nopeudet Fintrafficin LAM-pisteistä
   // reaaliaikaisesti, pyöräilijät ja jalankulkijat Espoon laskureista eiliseltä päivältä.
   { id: "liikennelaskurit", title: "Liikennelaskurit", counters: true, on: true, legend: "counters" },

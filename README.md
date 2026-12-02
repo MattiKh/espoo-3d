@@ -11,6 +11,11 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
 
 ## Paneeli
 
+- Paneelin yläreunassa on KUHAMA-logo (`public/brand/`) ja otsikko ESPOO 3D (Space Grotesk
+  -fontti Google Fontsista). Logo on CSS-maski, jonka väri tulee teemasta: vaaleassa logon oma
+  petroli, tummassa vaaleampi. Suljetussa paneelissa logo näkyy leveällä näytöllä
+  valikkonapin alla ja kapealla otsikkorivillä. Samasta merkistä on tehty selaimen välilehden
+  ja kotivalikon kuvakkeet.
 - Liikenne näkyy aina; paneelissa näkyy ajoneuvojen ja lentokoneiden määrä lajeittain. Saman
   kohdan valinta Autoliikenne (mallinnettu) näyttää lähikuvassa mallinnetut autot kaikilla ajoteillä
   (ks. Autoliikenne (mallinnettu)).
@@ -18,7 +23,8 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
   olevat kaavat, ajantasa-asemakaava, maankäyttökartta, purot ja joet, asukkaat 250 m ruuduissa
   (3D), autoliikenne, tie- ja raideliikenteen melu, kiinteistörajat, kantakartan maastotiedot,
   sadetutka, kelikamerat ja liikennelaskurit. Oletuksena päällä ovat kaupunginosien nimet, purot
-  ja joet, sadetutka, kelikamerat ja liikennelaskurit.
+  ja joet sekä liikennelaskurit. Sadetutka ja kelikamerat ladataan taustalla, mutta ne näkyvät
+  vasta, kun ne laittaa päälle paneelista.
   Vedet ovat maaston pinnassa (HSY:n maanpeite), joten erillistä vesialuetasoa ei ole.
   Määrittelyt ovat tiedostossa `public/layers.js` (`LAYERS`).
 - Kaupunginosan nimi on alueen rakennusten keskellä, koska kaupunginosien rajat ulottuvat
