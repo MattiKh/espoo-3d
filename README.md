@@ -12,14 +12,15 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
 ## Paneeli
 
 - Paneelin yläreunassa on KUHAMA-logo (`public/brand/`) ja otsikko ESPOO 3D (Space Grotesk
-  -fontti Google Fontsista, 3D logon värillä). Logo on CSS-maski, jonka väri tulee teemasta:
-  vaaleassa logon oma petroli, tummassa vaaleampi. Samasta merkistä on tehty selaimen
-  välilehden ja kotivalikon kuvakkeet.
+  -fontti Google Fontsista, 3D logon värillä) sekä sen alla "Avoimen datan visualisointi".
+  Logo on CSS-maski, jonka väri tulee teemasta: vaaleassa logon oma petroli, tummassa
+  vaaleampi. Samasta merkistä on tehty selaimen välilehden ja kotivalikon kuvakkeet.
 - Leveällä näytöllä paneelin oikeassa reunassa on kahva (nuoli), josta paneeli liukuu kokonaan
   pois näkyvistä. Silloin vasemmasta reunasta pilkistää vain kahva, jossa on KUHAMA-merkki ja
   nuoli takaisin. Kapealla näytöllä paneeli on alareunassa, ja valikkonappi pienentää sen
   otsikkoriviksi (merkki, nimi ja nappi).
-- Liikenne näkyy aina; paneelissa näkyy ajoneuvojen ja lentokoneiden määrä lajeittain.
+- Liikenne näkyy aina; paneelin Liikenne nyt -kohdassa näkyy ajoneuvojen ja lentokoneiden
+  määrä lajeittain kahdessa sarakkeessa (sähköautot omalla rivillään).
 - Rakennukset-kohdassa ovat järjestyksessä 3D-rakennukset, niiden väritys selitteineen,
   3D-puut metsissä ja Autoliikenne (mallinnettu), joka näyttää lähikuvassa mallinnetut autot
   kaikilla ajoteillä (ks. Autoliikenne (mallinnettu)).

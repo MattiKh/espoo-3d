@@ -2548,7 +2548,7 @@ function stats() {
   counts.lentokoneet = planes.size;
   counts.laivat = [...ships.values()].filter((sh) => sh.x != null && !sh.land).length;
   counts.lataus = chargeCars.size;
-  let message = "Sijainnit päivittyvät sekunnin välein. Lähennä karttaa, niin näet ajoneuvot 3D-malleina.";
+  let message = "Päivittyy sekunnin välein, 3D-mallit lähikuvassa.";
   if (document.hidden) message = "";
   else if (hfp.client && !hfp.ok) message = "Yhdistetään HSL:n reaaliaikapalveluun…";
   else if (rail.client && !rail.ok) message = "Kaukojunien sijainnit (Digitraffic) eivät juuri nyt päivity.";
