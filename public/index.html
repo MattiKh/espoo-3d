@@ -24,7 +24,9 @@
         <h1>Espoo <span class="brand-3d">3D</span></h1>
       </div>
       <button id="panel-toggle" type="button" aria-label="Näytä tai piilota valikko">
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <span class="handle-mark" aria-hidden="true"></span>
+        <svg class="icon-menu" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <svg class="icon-chevron" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M14.5 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <p class="tagline">Maasto, rakennukset, kaavat, vedet ja joukkoliikenne avoimesta datasta</p>
     </header>
@@ -34,14 +36,11 @@
         <h2>Liikenne nyt</h2>
         <div id="transit-groups"></div>
         <p class="hint" id="transit-status">Ladataan reaaliaikaisia sijainteja…</p>
-        <label class="check"><input id="liikennemalli" type="checkbox"> <span>Autoliikenne (mallinnettu)</span></label>
-        <p class="hint" id="liikennemalli-status"></p>
       </section>
 
       <section>
         <h2>Rakennukset</h2>
         <label class="check"><input id="buildings" type="checkbox" checked> <span>3D-rakennukset (63 602 kpl)</span></label>
-        <label class="check"><input id="pelimaasto-puut" type="checkbox"> <span>3D-puut metsissä</span></label>
         <div class="row between">
           <label for="building-color">Väritys</label>
           <select id="building-color">
@@ -52,6 +51,9 @@
           </select>
         </div>
         <div id="building-legend"></div>
+        <label class="check"><input id="pelimaasto-puut" type="checkbox"> <span>3D-puut metsissä</span></label>
+        <label class="check"><input id="liikennemalli" type="checkbox"> <span>Autoliikenne (mallinnettu)</span></label>
+        <p class="hint" id="liikennemalli-status"></p>
       </section>
 
       <section>

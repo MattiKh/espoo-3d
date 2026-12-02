@@ -11,9 +11,6 @@
   --shadow: 0 8px 28px rgba(15, 30, 45, 0.18);
   --radius: 12px;
   --brand: #055e72; /* KUHAMA-logon petroli */
-  --brand-face: #1199b8; /* 3D-tekstin pinta; syvyys logon värillä */
-  --brand-deep: #055e72;
-  --brand-glow: rgba(5, 94, 114, 0.28);
   color-scheme: light;
 }
 
@@ -30,9 +27,6 @@
     --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
     --shadow-glass: 0 4px 16px rgba(0, 0, 0, 0.3);
   --brand: #5cc3d9;
-  --brand-face: #6fd3e8;
-  --brand-deep: #176579;
-  --brand-glow: rgba(92, 195, 217, 0.3);
     color-scheme: dark;
   }
 }
@@ -49,9 +43,6 @@
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
   --shadow-glass: 0 4px 16px rgba(0, 0, 0, 0.3);
   --brand: #5cc3d9;
-  --brand-face: #6fd3e8;
-  --brand-deep: #176579;
-  --brand-glow: rgba(92, 195, 217, 0.3);
   color-scheme: dark;
 }
 
@@ -84,7 +75,7 @@ html, body {
   transition: transform 0.25s ease;
 }
 
-/* Otsikko: KUHAMA-merkki, ESPOO harvennettuna kuten logon teksti ja syvyyttä saanut 3D.
+/* Otsikko: KUHAMA-merkki ja ESPOO harvennettuna kuten logon teksti, 3D logon värillä.
    Alareunassa logon väristä paneelin korostusväriin häivyttyvä viiva. */
 #panel header {
   position: relative;
@@ -126,27 +117,7 @@ html, body {
   letter-spacing: 0.16em;
   white-space: nowrap;
 }
-.brand-3d {
-  display: inline-block;
-  color: var(--brand-face);
-  letter-spacing: 0.02em;
-  transform: skewX(-7deg);
-  text-shadow:
-    1px 1px 0 var(--brand-deep),
-    2px 2px 0 var(--brand-deep),
-    3px 3px 0 var(--brand-deep),
-    4px 5px 10px var(--brand-glow);
-  transition: transform 0.25s ease, text-shadow 0.25s ease;
-}
-.brand:hover .brand-3d {
-  transform: skewX(-7deg) translate(-1px, -1px);
-  text-shadow:
-    1px 1px 0 var(--brand-deep),
-    2px 2px 0 var(--brand-deep),
-    3px 3px 0 var(--brand-deep),
-    4px 4px 0 var(--brand-deep),
-    6px 7px 12px var(--brand-glow);
-}
+.brand-3d { color: var(--brand); letter-spacing: 0.02em; }
 
 .tagline {
   grid-column: 1 / -1;
@@ -166,6 +137,15 @@ html, body {
   background: var(--chip);
   color: var(--fg);
   cursor: pointer;
+}
+#panel-toggle .handle-mark,
+#panel-toggle .icon-chevron { display: none; }
+.handle-mark {
+  width: 44px;
+  height: 36px;
+  background: var(--brand);
+  -webkit-mask: url(brand/kuhama-mark.png) center / contain no-repeat;
+  mask: url(brand/kuhama-mark.png) center / contain no-repeat;
 }
 
 .scroll { overflow-y: auto; padding: 4px 16px 16px; }
@@ -424,19 +404,41 @@ footer { padding-top: 12px; font-size: 11.5px; color: var(--muted); }
 /* Suljettuna näkyy kapealla vain otsikkorivi (merkki ja nimi) */
 body.panel-closed .tagline { visibility: hidden; }
 
-/* Leveällä suljettuna jää näkyviin 56 px kaistale: valikkonappi ja sen alla KUHAMA-merkki */
+/* Leveällä näytöllä valikkonappi on kahva paneelin oikeassa reunassa (nuoli vasemmalle).
+   Suljettu paneeli liukuu kokonaan pois, ja reunasta pilkistää vain kahva: KUHAMA-merkki ja
+   nuoli oikealle. Piilossa olevat osat piilotetaan liu'un jälkeen, jotta näppäimistöllä ei
+   päädy näkymättömiin valintoihin. */
 @media (min-width: 701px) {
-  body.panel-closed #panel { transform: translateX(calc(-100% + 56px)); }
-  body.panel-closed #panel header > .brand,
-  body.panel-closed #panel header::after { visibility: hidden; }
-  body.panel-closed .brand-mark {
-    visibility: visible;
+  #panel-toggle {
     position: absolute;
-    top: 62px;
-    right: 9px;
-    width: 38px;
-    height: 31px;
-    animation: brand-in 0.3s ease 0.15s both;
+    left: 100%;
+    top: 12px;
+    width: 24px;
+    height: 48px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: 0 10px 10px 0;
+    background: var(--bg);
+    color: var(--muted);
+    box-shadow: 4px 2px 12px rgba(15, 30, 45, 0.16);
+    transition: width 0.25s ease, height 0.25s ease, color 0.15s ease;
   }
+  #panel-toggle:hover { color: var(--brand); }
+  #panel-toggle .icon-menu { display: none; }
+  #panel-toggle .icon-chevron { display: block; flex: none; transition: transform 0.25s ease; }
+
+  body.panel-closed #panel { transform: translateX(calc(-100% - 12px)); }
+  body.panel-closed #panel > .scroll,
+  body.panel-closed #panel header > :not(#panel-toggle) {
+    visibility: hidden;
+    transition: visibility 0s linear 0.25s;
+  }
+  body.panel-closed #panel-toggle { width: 64px; height: 84px; border-radius: 0 12px 12px 0; }
+  body.panel-closed #panel-toggle .handle-mark { display: block; flex: none; animation: brand-in 0.3s ease 0.1s both; }
+  body.panel-closed #panel-toggle .icon-chevron { transform: rotate(180deg); }
 }
 @keyframes brand-in { from { opacity: 0; } to { opacity: 1; } }

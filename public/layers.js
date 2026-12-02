@@ -134,7 +134,7 @@ export const LAYERS = [
   { id: "kelikamerat", title: "Kelikamerat", cameras: true, on: false, legend: "cameras" },
   // Liikennelaskurit (liikennelaskurit.js): autojen määrät ja nopeudet Fintrafficin LAM-pisteistä
   // reaaliaikaisesti, pyöräilijät ja jalankulkijat Espoon laskureista eiliseltä päivältä.
-  { id: "liikennelaskurit", title: "Liikennelaskurit", counters: true, on: true, legend: "counters" },
+  { id: "liikennelaskurit", title: "Liikennelaskurit", counters: true, on: false, legend: "counters" },
 ];
 
 // Liikennelaskurien merkkien värit: autojen pisteissä keskinopeus prosentteina vapaan liikenteen

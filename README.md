@@ -12,19 +12,24 @@ johon puhelin osoittaa (kompassi), tai liikkuessa menosuuntaan.
 ## Paneeli
 
 - Paneelin yläreunassa on KUHAMA-logo (`public/brand/`) ja otsikko ESPOO 3D (Space Grotesk
-  -fontti Google Fontsista). Logo on CSS-maski, jonka väri tulee teemasta: vaaleassa logon oma
-  petroli, tummassa vaaleampi. Suljetussa paneelissa logo näkyy leveällä näytöllä
-  valikkonapin alla ja kapealla otsikkorivillä. Samasta merkistä on tehty selaimen välilehden
-  ja kotivalikon kuvakkeet.
-- Liikenne näkyy aina; paneelissa näkyy ajoneuvojen ja lentokoneiden määrä lajeittain. Saman
-  kohdan valinta Autoliikenne (mallinnettu) näyttää lähikuvassa mallinnetut autot kaikilla ajoteillä
-  (ks. Autoliikenne (mallinnettu)).
+  -fontti Google Fontsista, 3D logon värillä). Logo on CSS-maski, jonka väri tulee teemasta:
+  vaaleassa logon oma petroli, tummassa vaaleampi. Samasta merkistä on tehty selaimen
+  välilehden ja kotivalikon kuvakkeet.
+- Leveällä näytöllä paneelin oikeassa reunassa on kahva (nuoli), josta paneeli liukuu kokonaan
+  pois näkyvistä. Silloin vasemmasta reunasta pilkistää vain kahva, jossa on KUHAMA-merkki ja
+  nuoli takaisin. Kapealla näytöllä paneeli on alareunassa, ja valikkonappi pienentää sen
+  otsikkoriviksi (merkki, nimi ja nappi).
+- Liikenne näkyy aina; paneelissa näkyy ajoneuvojen ja lentokoneiden määrä lajeittain.
+- Rakennukset-kohdassa ovat järjestyksessä 3D-rakennukset, niiden väritys selitteineen,
+  3D-puut metsissä ja Autoliikenne (mallinnettu), joka näyttää lähikuvassa mallinnetut autot
+  kaikilla ajoteillä (ks. Autoliikenne (mallinnettu)).
 - Aineistoja on viisitoista: kaupunginosien nimet, asemakaavan käyttötarkoitukset, vireillä
   olevat kaavat, ajantasa-asemakaava, maankäyttökartta, purot ja joet, asukkaat 250 m ruuduissa
   (3D), autoliikenne, tie- ja raideliikenteen melu, kiinteistörajat, kantakartan maastotiedot,
-  sadetutka, kelikamerat ja liikennelaskurit. Oletuksena päällä ovat kaupunginosien nimet, purot
-  ja joet sekä liikennelaskurit. Sadetutka ja kelikamerat ladataan taustalla, mutta ne näkyvät
-  vasta, kun ne laittaa päälle paneelista.
+  sadetutka, kelikamerat ja liikennelaskurit. Oletuksena päällä ovat kaupunginosien nimet sekä
+  purot ja joet. Sadetutka, kelikamerat ja liikennelaskurit näkyvät vasta, kun ne laittaa päälle
+  paneelista (sadetutka ja kelikamerat ladataan valmiiksi taustalla, liikennelaskurien
+  reaaliaikainen syöte avataan vasta päälle laitettaessa).
   Vedet ovat maaston pinnassa (HSY:n maanpeite), joten erillistä vesialuetasoa ei ole.
   Määrittelyt ovat tiedostossa `public/layers.js` (`LAYERS`).
 - Kaupunginosan nimi on alueen rakennusten keskellä, koska kaupunginosien rajat ulottuvat
@@ -608,7 +613,7 @@ jompikumpi kulloinkin tarvitsee, ja suljetaan, kun kumpikaan ei tarvitse.
 
 Lähikuvassa (zoomaustaso 15 ja lähempää) kaikilla ajoteillä ajaa mallinnettuja autoja kartan
 keskipisteen ympärillä 1 km:n säteellä, kuten metsissä on 3D-puita (`public/liikennemalli.js`; pois
-paneelista Liikenne nyt → Autoliikenne tai osoitteella `?autot=0`). Pääväylien määrät ja nopeudet
+paneelista Rakennukset → Autoliikenne (mallinnettu) tai osoitteella `?autot=0`). Pääväylien määrät ja nopeudet
 perustuvat Fintrafficin LAM-pisteiden mittauksiin ja katujen määrät Espoon liikennemääriin, joita
 lähimpien LAM-pisteiden poikkeama tavallisesta ohjaa; yksittäiset autot eivät ole todellisia.
 Lisäksi HSL:n bussit mittaavat nopeutta: bussin reaaliaikainen nopeus pysäkkien, valojen ja liittymien
